@@ -286,12 +286,34 @@ test("El servidor MCP del plugin habla con la Oficina: lista pendientes, registr
     assert.equal(db.auditoria(5).find(a => a.accion === "cargar").quien, "plugin (prueba)");
     // La Oficina sabe que el plugin se conectó (chip verde en la pestaña Hacienda) y ofrece su descarga empaquetada
     const estado = await (await fetch(`${url}/api/estado`, { headers: { Authorization: "Bearer secreto" } })).json();
-    assert.equal(estado.plugin.visto.quien, "plugin (prueba)"); assert.match(estado.plugin.visto.version, /^oficina-hacienda\/0\.2\.0$/); assert.equal(estado.plugin.version, "0.2.0");
+    assert.equal(estado.plugin.visto.quien, "plugin (prueba)"); assert.match(estado.plugin.visto.version, /^oficina-hacienda\/0\.2\.\d+$/); assert.equal(estado.plugin.version, JSON.parse(readFileSync(join(RAIZ, "plugin", "oficina-hacienda", ".claude-plugin", "plugin.json"), "utf8")).version);
     const descarga = await fetch(`${url}${estado.plugin.descarga}`, { headers: { Authorization: "Bearer secreto" } });
     assert.equal(descarga.status, 200); assert.equal(descarga.headers.get("content-type"), "application/zip"); assert.match(descarga.headers.get("content-disposition"), /oficina-hacienda\.plugin/);
     const { leerZip } = await import("../src/lib/archivos.js");
     const nombres = leerZip(Buffer.from(await descarga.arrayBuffer())).map(a => a.nombre).sort();
     assert.ok(nombres.includes(".claude-plugin/plugin.json") && nombres.includes(".mcp.json") && nombres.includes("servidor/index.js") && nombres.includes("skills/declarar-iva/SKILL.md"), nombres.join(", "));
     assert.equal((await fetch(`${url}${estado.plugin.descarga}`)).status, 401, "sin entrar no se descarga");
+  } finally { hijo.kill(); api.close(); }
+});
+
+test("El servidor MCP toma la dirección de la Oficina del archivo oficina-hacienda.json cuando la app no le pasa las variables", async () => {
+  const { spawn } = await import("node:child_process");
+  const { db, corridas, cfg, raiz } = servicio({ SERVICIO_TOKEN: "secreto" });
+  await corridas.correr("hacienda");
+  const api = crearApi({ db, corridas, programador: null, cfg, raiz, raizProyecto: RAIZ });
+  await new Promise(ok => api.listen(0, "127.0.0.1", ok));
+  const url = `http://127.0.0.1:${api.address().port}`;
+  const casa = mkdtempSync(join(tmpdir(), "casa-"));
+  writeFileSync(join(casa, "oficina-hacienda.json"), JSON.stringify({ url, token: "secreto", quien: "plugin (archivo)" }));
+  // Variables sin expandir, como las deja Cowork cuando no las conoce: se ignoran y manda el archivo
+  const hijo = spawn(process.execPath, [join(RAIZ, "plugin", "oficina-hacienda", "servidor", "index.js")], { env: { ...process.env, HOME: casa, USERPROFILE: casa, OFICINA_URL: "${OFICINA_URL}", OFICINA_TOKEN: "${OFICINA_TOKEN}", OFICINA_QUIEN: "${OFICINA_QUIEN}" } });
+  const respuestas = []; let buf = "";
+  hijo.stdout.on("data", d => { buf += d; const partes = buf.split("\n"); buf = partes.pop(); for (const l of partes) if (l.trim()) respuestas.push(JSON.parse(l)); });
+  const pedir = (id, method, params) => { hijo.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n"); return new Promise(ok => { const t = setInterval(() => { const r = respuestas.find(x => x.id === id); if (r) { clearInterval(t); ok(r); } }, 20); }); };
+  try {
+    await pedir(1, "initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "prueba" } });
+    const e = JSON.parse((await pedir(2, "tools/call", { name: "estado_oficina", arguments: {} })).result.content[0].text);
+    assert.equal(e.url, url); assert.equal(e.quien, "plugin (archivo)"); assert.match(e.configuracion, /oficina-hacienda\.json$/);
+    assert.equal(e.declaraciones, 3);
   } finally { hijo.kill(); api.close(); }
 });

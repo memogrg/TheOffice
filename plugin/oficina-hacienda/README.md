@@ -36,8 +36,10 @@ sitio de Hacienda.
 1. **Claude in Chrome**: en Chrome, instale la extensión desde claude.ai/chrome y entre con su cuenta de Claude. Al
    abrir TRIBU-CR por primera vez con el plugin, la extensión pide permiso para ese sitio: Permitir.
 2. **Node.js** 20 o más nuevo en esa computadora (nodejs.org).
-3. **Variables de entorno** de la cuenta: `OFICINA_URL` (la dirección de la Oficina, con `/t/<inquilino>` si hay
-   varios), `OFICINA_TOKEN` (el token del servicio), `OFICINA_QUIEN` (su nombre, p. ej. «plugin (Victor)»).
+3. **Dónde está la Oficina**: variables de entorno de la cuenta `OFICINA_URL` (la dirección de la Oficina, con
+   `/t/<inquilino>` si hay varios), `OFICINA_TOKEN` (el token del servicio) y `OFICINA_QUIEN` (su nombre, p. ej.
+   «plugin (Victor)»); o, si la app de Claude no le pasa las variables al plugin, un archivo `oficina-hacienda.json`
+   en su carpeta personal (`C:\Users\<usuario>\` o `~`): `{ "url": "…", "token": "…", "quien": "…" }`.
 4. **Descargar**: en la Oficina, pestaña Hacienda → «Descargar el plugin» (`oficina-hacienda.plugin`, siempre la
    versión desplegada). En la app de Claude: Customize → Plugins → Add → Upload plugin → activar → reiniciar la app.
 5. **Comprobar**: en Cowork, «revisá el estado de la Oficina». La pestaña Hacienda muestra el chip del plugin en

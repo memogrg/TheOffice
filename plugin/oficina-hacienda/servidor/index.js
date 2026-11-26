@@ -3,15 +3,27 @@
 // Habla con /api/hacienda de TheOffice. Sin dependencias. No guarda credenciales de Hacienda:
 // el portal lo abre la persona en su propio navegador.
 //
-//   OFICINA_URL    https://…trycloudflare.com  o  http://127.0.0.1:4180  (con /t/<inquilino> si hay varios)
+//   OFICINA_URL    https://…up.railway.app/t/iasima  o  http://127.0.0.1:4180
 //   OFICINA_TOKEN  SERVICIO_TOKEN de la Oficina (o vacío si corre en la misma PC sin token)
 //   OFICINA_QUIEN  nombre que queda en la auditoría (p. ej. «plugin (Victor)»)
+// Se leen de las variables de entorno de la cuenta y, si no están (o la app no las pasa), del archivo
+// oficina-hacienda.json en la carpeta personal: { "url": "…", "token": "…", "quien": "…" }.
 import { createInterface } from "node:readline";
+import { readFileSync, existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 
-const URL_BASE = String(process.env.OFICINA_URL || "http://127.0.0.1:4180").replace(/\/+$/, "");
-const TOKEN = process.env.OFICINA_TOKEN || "";
-const QUIEN = process.env.OFICINA_QUIEN || "plugin oficina-hacienda";
-const VERSION = "0.2.0";
+const VERSION = "0.2.1";
+const RUTA_CONFIG = join(homedir(), "oficina-hacienda.json");
+function leerConfig() {
+  try { return existsSync(RUTA_CONFIG) ? JSON.parse(readFileSync(RUTA_CONFIG, "utf8")) : {}; } catch { return {}; }
+}
+// Un valor del entorno vale si existe y no es un marcador sin expandir («${OFICINA_URL}»).
+const deEntorno = k => { const v = process.env[k]; return v && !/^\$\{/.test(v) ? v : null; };
+const CFG = leerConfig();
+const URL_BASE = String(deEntorno("OFICINA_URL") || CFG.url || "http://127.0.0.1:4180").replace(/\/+$/, "");
+const TOKEN = deEntorno("OFICINA_TOKEN") || CFG.token || "";
+const QUIEN = deEntorno("OFICINA_QUIEN") || CFG.quien || "plugin oficina-hacienda";
 
 async function oficina(ruta, cuerpo) {
   const op = { headers: { "X-Quien": QUIEN, "X-Plugin": `oficina-hacienda/${VERSION}`, ...(TOKEN ? { Authorization: `Bearer ${TOKEN}` } : {}) } };
@@ -40,7 +52,7 @@ async function ejecutar(nombre, args = {}) {
     case "declaracion": return oficina(`/api/hacienda/${Number(args.id)}`);
     case "registrar_carga": return oficina(`/api/hacienda/${Number(args.id)}/cargada`, { campos: args.campos || {}, prellenado: args.prellenado, capturas: args.capturas || [], borradorGuardado: args.borradorGuardado === true, notas: args.notas || "", portal: args.portal || null });
     case "registrar_presentacion": return oficina(`/api/hacienda/${Number(args.id)}/presentada`, { numero: args.numero, fecha: args.fecha || null });
-    case "estado_oficina": { const e = await oficina("/api/estado"); const h = await oficina("/api/hacienda"); return { inquilino: e.inquilino || e.marca || null, periodo: h.periodo, declaraciones: h.declaraciones.length, url: URL_BASE }; }
+    case "estado_oficina": { const e = await oficina("/api/estado"); const h = await oficina("/api/hacienda"); return { inquilino: e.inquilino || e.marca || null, periodo: h.periodo, declaraciones: h.declaraciones.length, url: URL_BASE, quien: QUIEN, configuracion: deEntorno("OFICINA_URL") ? "variables de entorno" : CFG.url ? RUTA_CONFIG : "por omisión (127.0.0.1:4180)" }; }
     default: throw new Error(`Herramienta desconocida: ${nombre}`);
   }
 }
