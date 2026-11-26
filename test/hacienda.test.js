@@ -313,7 +313,7 @@ test("El servidor MCP toma la dirección de la Oficina del archivo oficina-hacie
   try {
     await pedir(1, "initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "prueba" } });
     const e = JSON.parse((await pedir(2, "tools/call", { name: "estado_oficina", arguments: {} })).result.content[0].text);
-    assert.equal(e.url, url); assert.equal(e.quien, "plugin (archivo)"); assert.match(e.configuracion, /oficina-hacienda\.json$/);
+    assert.equal(e.url, url); assert.equal(e.quien, "plugin (archivo)"); assert.match(e.configuracion.url, /oficina-hacienda\.json$/); assert.match(e.configuracion.token, /oficina-hacienda\.json$/);
     assert.equal(e.declaraciones, 3);
   } finally { hijo.kill(); api.close(); }
 });

@@ -13,7 +13,7 @@ import { readFileSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-const VERSION = "0.2.1";
+const VERSION = "0.2.2";
 const RUTA_CONFIG = join(homedir(), "oficina-hacienda.json");
 function leerConfig() {
   try { return existsSync(RUTA_CONFIG) ? JSON.parse(readFileSync(RUTA_CONFIG, "utf8")) : {}; } catch { return {}; }
@@ -24,12 +24,16 @@ const CFG = leerConfig();
 const URL_BASE = String(deEntorno("OFICINA_URL") || CFG.url || "http://127.0.0.1:4180").replace(/\/+$/, "");
 const TOKEN = deEntorno("OFICINA_TOKEN") || CFG.token || "";
 const QUIEN = deEntorno("OFICINA_QUIEN") || CFG.quien || "plugin oficina-hacienda";
+const FUENTE = { url: deEntorno("OFICINA_URL") ? "variable OFICINA_URL" : CFG.url ? RUTA_CONFIG : "por omisión", token: deEntorno("OFICINA_TOKEN") ? "variable OFICINA_TOKEN" : CFG.token ? RUTA_CONFIG : "ninguna" };
 
 async function oficina(ruta, cuerpo) {
   const op = { headers: { "X-Quien": QUIEN, "X-Plugin": `oficina-hacienda/${VERSION}`, ...(TOKEN ? { Authorization: `Bearer ${TOKEN}` } : {}) } };
   if (cuerpo !== undefined) { op.method = "POST"; op.headers["Content-Type"] = "application/json"; op.body = JSON.stringify(cuerpo); }
-  const r = await fetch(URL_BASE + ruta, op);
+  let r;
+  try { r = await fetch(URL_BASE + ruta, op); }
+  catch (e) { throw new Error(`No se pudo llegar a la Oficina en ${URL_BASE} (${FUENTE.url}): ${e.message}`); }
   const j = await r.json().catch(() => ({}));
+  if (r.status === 401 || r.status === 403) throw new Error(`La Oficina en ${URL_BASE} no aceptó el token (${TOKEN ? `${TOKEN.length} caracteres, tomado de ${FUENTE.token}` : "no hay token configurado"}): ${j.error || `HTTP ${r.status}`}. Tiene que ser exactamente el SERVICIO_TOKEN del servicio, sin espacios ni comillas.`);
   if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
   return j;
 }
@@ -52,7 +56,7 @@ async function ejecutar(nombre, args = {}) {
     case "declaracion": return oficina(`/api/hacienda/${Number(args.id)}`);
     case "registrar_carga": return oficina(`/api/hacienda/${Number(args.id)}/cargada`, { campos: args.campos || {}, prellenado: args.prellenado, capturas: args.capturas || [], borradorGuardado: args.borradorGuardado === true, notas: args.notas || "", portal: args.portal || null });
     case "registrar_presentacion": return oficina(`/api/hacienda/${Number(args.id)}/presentada`, { numero: args.numero, fecha: args.fecha || null });
-    case "estado_oficina": { const e = await oficina("/api/estado"); const h = await oficina("/api/hacienda"); return { inquilino: e.inquilino || e.marca || null, periodo: h.periodo, declaraciones: h.declaraciones.length, url: URL_BASE, quien: QUIEN, configuracion: deEntorno("OFICINA_URL") ? "variables de entorno" : CFG.url ? RUTA_CONFIG : "por omisión (127.0.0.1:4180)" }; }
+    case "estado_oficina": { const e = await oficina("/api/estado"); const h = await oficina("/api/hacienda"); return { inquilino: e.inquilino || e.marca || null, periodo: h.periodo, declaraciones: h.declaraciones.length, url: URL_BASE, quien: QUIEN, configuracion: FUENTE }; }
     default: throw new Error(`Herramienta desconocida: ${nombre}`);
   }
 }
