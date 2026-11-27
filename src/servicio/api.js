@@ -21,6 +21,7 @@ import { generarOficina } from "../oficina.js";
 import { proponerRegla } from "./reglas.js";
 import * as asientos from "./asientos.js";
 import { saludOdoo } from "./salud.js";
+import { conexiones } from "./conexiones.js";
 import { esRemota, ipDe, Limitador, cabeceras, origenAjeno, esJSON, RUTAS_CON_SESION } from "./seguridad.js";
 import * as cambios from "./cambios.js";
 import * as diferidosSrv from "./diferidos.js";
@@ -349,7 +350,9 @@ export function crearApi(opciones) {
     const periodos = ctx.db.periodosDeclaraciones();
     const periodo = q.periodo || periodos[0] || null;
     const lista = ctx.db.declaraciones({ periodo, impuesto: q.impuesto || null, estado: q.estado || null, companiaId: q.compania ? Number(q.compania) : null });
+    const todas = q.impuesto || q.estado || q.compania ? ctx.db.declaraciones({ periodo }) : lista;
     return { periodo, periodos, declaraciones: lista.map(hacienda.resumen),
+      flujo: hacienda.flujo(todas, { juezIA: Boolean(ctx.cfg.CLAUDE_API_KEY), plugin: ctx.pluginVisto || null, ultimaCorrida: ctx.db.ultimaCorridaResumen("hacienda")?.fin || null }),
       parametros: { juezIA: Boolean(ctx.cfg.CLAUDE_API_KEY), notificarA: ctx.cfg.HACIENDA_NOTIFICAR || null, smtp: Boolean(ctx.cfg.SMTP_HOST && ctx.cfg.SMTP_USER && ctx.cfg.SMTP_PASS) } };
   });
   // lo que el plugin puede cargar en el portal: pendiente, sin rojo y con cifras al día
@@ -517,6 +520,9 @@ export function crearApi(opciones) {
     }
     return { enlace, vence, enviado, errorCorreo };
   });
+  // --- conexiones probadas de verdad (Odoo, API de Claude, correo, plugin); ?probar=si fuerza la prueba
+  ruta("GET", "/api/conexiones", (q, p, c, quien, ctx) => conexiones(ctx, { probar: q.probar === "si" }));
+
   // --- ambientes: la misma Oficina conectada a varios Odoo (iasima, sima, otros clientes). Pestaña Ambientes.
   const describirAmbiente = (i, ctx) => ({ id: i.id, nombre: i.nombre, color: i.color, prefijo: `/t/${i.id}`, actual: i.id === ctx.inquilino.id, origen: i.origen || "entorno",
     odoo: { url: i.cfg.ODOO_SIMULADO ? `simulado: ${i.cfg.ODOO_SIMULADO}` : (i.cfg.ODOO_URL || null), db: i.cfg.ODOO_DB || null, usuario: i.cfg.ODOO_USER || null }, creadoPor: i.creadoPor || null, creadoEn: i.creadoEn || null });

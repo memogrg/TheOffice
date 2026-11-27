@@ -132,6 +132,31 @@ export class Odoo {
   contextoTodasLasCompanias(ids) {
     return { context: { allowed_company_ids: ids } };
   }
+
+  // Las compañías a las que el usuario de servicio tiene acceso. Pedirle a Odoo una compañía que
+  // no está en su lista hace fallar TODA la llamada («Access to unauthorized or invalid
+  // companies»), aunque las demás sí sean suyas: por eso allowed_company_ids se arma solo con estas.
+  async companiasPermitidas() {
+    if (this.#permitidas) return this.#permitidas;
+    if (this.uid === null) await this.conectar();
+    const [u] = await this.leer("res.users", "read", [[this.uid], ["company_ids", "company_id"]], {});
+    const ids = Array.isArray(u?.company_ids) ? u.company_ids.map(x => (Array.isArray(x) ? x[0] : x)) : [];
+    const actual = Array.isArray(u?.company_id) ? u.company_id[0] : u?.company_id;
+    if (actual && !ids.includes(actual)) ids.unshift(actual);
+    this.#permitidas = ids;
+    return ids;
+  }
+  #permitidas = null;
+  // allowed_company_ids con las compañías pedidas que el usuario sí tiene (la primera, primero); sin
+  // lista, todas las suyas. Devuelve también las que se quedaron fuera, para avisar.
+  async contextoPermitido(ids = null, primera = null) {
+    const propias = await this.companiasPermitidas();
+    const pedidas = ids && ids.length ? ids.map(Number) : propias;
+    const fuera = pedidas.filter(i => !propias.includes(i));
+    let dentro = pedidas.filter(i => propias.includes(i));
+    if (primera != null) { const p = Number(primera); if (propias.includes(p)) dentro = [p, ...dentro.filter(i => i !== p)]; else fuera.unshift(p); }
+    return { context: dentro.length ? { allowed_company_ids: [...new Set(dentro)] } : {}, fuera: [...new Set(fuera)] };
+  }
 }
 
 // "date desc, name asc" -> ordena en memoria el resultado de leerTodo

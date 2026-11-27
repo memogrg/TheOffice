@@ -126,6 +126,20 @@ export class OdooSimulado {
   }
 
   contextoTodasLasCompanias(ids) { return { context: { allowed_company_ids: ids } }; }
+  // En el simulado el usuario ve todas las compañías del archivo (o las que diga "res.users" si lo trae).
+  async companiasPermitidas() {
+    const us = this.datos["res.users"];
+    if (us && us.length) { const u = us[0]; const ids = (u.company_ids || []).map(x => (Array.isArray(x) ? x[0] : x)); return ids; }
+    return (this.datos["res.company"] || []).map(c => c.id);
+  }
+  async contextoPermitido(ids = null, primera = null) {
+    const propias = await this.companiasPermitidas();
+    const pedidas = ids && ids.length ? ids.map(Number) : propias;
+    const fuera = pedidas.filter(i => !propias.includes(i));
+    let dentro = pedidas.filter(i => propias.includes(i));
+    if (primera != null) { const p = Number(primera); if (propias.includes(p)) dentro = [p, ...dentro.filter(i => i !== p)]; else fuera.unshift(p); }
+    return { context: dentro.length ? { allowed_company_ids: [...new Set(dentro)] } : {}, fuera: [...new Set(fuera)] };
+  }
 }
 
 // --- lenguaje de dominios (lo justo) ---

@@ -202,13 +202,17 @@ export class DirectorLLM {
         referencia: args.referencia || "", motivo: args.motivo || "", lineas: args.lineas || [], propuso: `director:${quien}` });
       case "leer_odoo": {
         const odoo = this.corridas.crearCliente({ meta: { escribe: false } });
+        const { context, fuera } = await odoo.contextoPermitido(idsCompanias(this.raiz), args.compania);
+        if (args.compania && fuera.includes(Number(args.compania))) return { error: `El usuario de servicio de Odoo no tiene acceso a la compañía ${args.compania}: hay que agregársela en Odoo (Ajustes → Usuarios → compañías permitidas).` };
         const filas = await odoo.leer(args.modelo, "search_read", [args.dominio || [], args.campos || []],
-          { limit: Math.min(args.limite || 50, 200), ...(args.orden ? { order: args.orden } : {}), context: contextoTodas(this.raiz, args.compania) });
+          { limit: Math.min(args.limite || 50, 200), ...(args.orden ? { order: args.orden } : {}), context });
         return filas;
       }
       case "agrupar_odoo": {
         const odoo = this.corridas.crearCliente({ meta: { escribe: false } });
-        return odoo.leer(args.modelo, "read_group", [args.dominio || [], args.campos || ["id"], args.agrupar || []], { lazy: false, context: contextoTodas(this.raiz, args.compania) });
+        const { context, fuera } = await odoo.contextoPermitido(idsCompanias(this.raiz), args.compania);
+        if (args.compania && fuera.includes(Number(args.compania))) return { error: `El usuario de servicio de Odoo no tiene acceso a la compañía ${args.compania}: hay que agregársela en Odoo (Ajustes → Usuarios → compañías permitidas).` };
+        return odoo.leer(args.modelo, "read_group", [args.dominio || [], args.campos || ["id"], args.agrupar || []], { lazy: false, context });
       }
       default: return { error: `No existe la herramienta ${nombre}.` };
     }
@@ -220,7 +224,7 @@ export class DirectorLLM {
     const rutaCatalogo = this.cfg.CATALOGO_CUENTAS ? join(this.raiz, this.cfg.CATALOGO_CUENTAS) : join(this.raiz, "data", "catalogo-cuentas.json");
     if (!existsSync(rutaCatalogo)) return { error: "No hay catálogo de cuentas (data/catalogo-cuentas.json). Hay que construirlo con: npm run catalogo" };
     const odoo = this.corridas.crearCliente({ meta: { escribe: false } });
-    const ctxTodas = { context: contextoTodas(this.raiz) };
+    const ctxTodas = { context: (await odoo.contextoPermitido(idsCompanias(this.raiz))).context };
     let dom;
     if (args.factura) dom = [["id", "=", Number(args.factura)]];
     else if (args.nombre || args.proveedor) {
@@ -399,7 +403,7 @@ Reglas:
         const t0 = Date.now();
         let salida;
         try { salida = await this.ejecutarHerramienta(u.name, u.input || {}, quien); }
-        catch (e) { salida = { error: e.message }; }
+        catch (e) { salida = { error: `La herramienta falló con este error de Odoo, que hay que citar tal cual sin reinterpretarlo: ${e.message}` }; }
         const texto = JSON.stringify(salida);
         pasos.push({ herramienta: u.name, args: u.input, ms: Date.now() - t0, resumen: texto.slice(0, 160) });
         this.log(`director[${quien}] ${u.name}(${JSON.stringify(u.input)}) → ${texto.length} chars`);
@@ -441,8 +445,9 @@ function leerJSON(ruta, siNoExiste) { return existsSync(ruta) ? JSON.parse(readF
 function corto(s, n) { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, n - 1) + "…" : t; }
 // Todas las compañías habilitadas; si se indica una, va PRIMERA: Odoo 18 toma de ella los campos
 // que dependen de la compañía (el code de account.account, por ejemplo).
-function contextoTodas(raiz, primera = null) {
+// Las compañías conocidas por la Oficina (data/companias.json, que escribe Recepción); el cliente de Odoo las
+// cruza con las que el usuario de servicio sí tiene, porque una sola ajena hace fallar toda la llamada.
+function idsCompanias(raiz) {
   const ids = leerJSON(join(raiz, "data", "companias.json"), []).map(c => c.id);
-  if (primera) return { allowed_company_ids: [Number(primera), ...ids.filter(i => i !== Number(primera))] };
-  return ids.length ? { allowed_company_ids: ids } : {};
+  return ids.length ? ids : null;
 }

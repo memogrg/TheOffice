@@ -219,6 +219,12 @@ test("API: estado, correr, casos, propuestas, correos, token", async () => {
 
     const e0 = await get("/api/estado");
     assert.equal(e0.salud.estado, "ok");
+    // conexiones probadas de verdad: Odoo simulado responde; Claude y SMTP sin configurar; plugin nunca visto
+    const cx = await get("/api/conexiones");
+    assert.equal(cx.odoo.estado, "ok"); assert.match(cx.odoo.texto, /Simulado/);
+    assert.equal(cx.claude.estado, "sin-configurar"); assert.equal(cx.correo.estado, "sin-configurar"); assert.equal(cx.plugin.estado, "sin-conexion");
+    await fetch(base + "/api/estado", { headers: { Authorization: "Bearer secreto", "X-Plugin": "oficina-hacienda/0.2.2", "X-Quien": "plugin (prueba)" } });
+    assert.equal((await get("/api/conexiones")).plugin.estado, "ok", "el plugin acaba de hablar: verde");
     assert.equal(e0.ultimas.recepcion, null);
     assert.equal(e0.escrituraPermitida, true);
 

@@ -480,12 +480,24 @@ function pintarVivo(){
   setTimeout(ajustarVivo, 60);
   var kv=function(k,v){ return '<div class="kv"><span>'+esc(k)+'</span><b>'+esc(v)+'</b></div>'; };
   $("#vivoEstado").innerHTML =
-    kv("Odoo", e.odoo.simulado ? "Simulado" : String(e.odoo.url||"").replace(/^https?:\/\//,"")+" · "+(e.odoo.db||""))+
+    '<div id="conexiones" class="sub">Probando conexiones…</div>'+
     kv("Facturas en Odoo", e.escrituraPermitida?"Escritura permitida":"Escritura bloqueada")+
     kv("Asientos", e.escrituraAsientos?(e.publicarAsientos?"Crea y publica":"Crea en borrador"):"Bloqueados")+
-    kv("Correo", !e.smtp?"Sin SMTP: nada sale":e.correoEnsayo?"Modo ensayo → "+esc(e.correoEnsayo):"Configurado, envío real")+
     kv("Acceso", !e.acceso||!e.acceso.remota?"En esta PC":(e.acceso.sesion?"Remoto con sesión personal":"Remoto con token"))+
     kv("Calendario", e.programador ? (/^sin corridas/.test(e.programador.plan) ? "Sin corridas automáticas" : e.programador.plan) : "—");
+  cargarConexiones(false);
+}
+// Conexiones probadas de verdad: punto verde (responde), ámbar (responde con aviso), rojo (falla), gris (sin configurar).
+var PUNTO = { ok:["ok","conectado"], aviso:["alto","con aviso"], error:["critico","falla"], "sin-configurar":["neutro","sin configurar"], "sin-conexion":["neutro","desconectado"] };
+function cargarConexiones(probar){
+  var el=$("#conexiones"); if(!el) return;
+  api("/api/conexiones"+(probar?"?probar=si":"")).then(function(c){
+    var el2=$("#conexiones"); if(!el2) return;
+    var fila=function(nombre, x){ var p=PUNTO[x.estado]||["neutro",x.estado]; return '<div class="kv" title="'+esc(x.texto||"")+'"><span><span class="est '+p[0]+'" style="margin-right:6px">●</span>'+esc(nombre)+'</span><b>'+esc(p[1])+'</b></div><div class="sub" style="margin:-4px 0 6px">'+esc(x.texto||"")+'</div>'; };
+    el2.innerHTML = fila("Odoo", c.odoo)+fila("API de Claude", c.claude)+fila("Correo (SMTP)", c.correo)+fila("Plugin de Hacienda", c.plugin)+
+      '<div class="sub" style="margin:4px 0 8px">Probado '+fecha(c.cuando)+' · <a href="#" id="probarConexiones">probar de nuevo</a></div>';
+    el2.className="";
+  }).catch(function(e){ var el2=$("#conexiones"); if(el2) el2.innerHTML='<div class="sub">No se pudieron probar las conexiones: '+esc(e.message)+'</div>'; });
 }
 // El marco mide lo que mide el piso adentro (misma página, mismo origen).
 function ajustarVivo(){
@@ -1103,7 +1115,7 @@ V.hacienda = function(){
   return '<section><h2>Declaraciones de Hacienda (TRIBU-CR)</h2><div class="aviso">El agente <b>Hacienda</b> prepara por compañía el <b>IVA mensual (formulario 150)</b> casilla por casilla desde Odoo, la <b>informativa 270</b> (compras sin comprobante) y el acumulado de <b>renta (102)</b>. Cada una pasa por el <b>juez de reglas</b> y, si se pide, por el <b>juez de IA</b>: marcan, no cambian cifras. El plugin «Oficina Hacienda» la deja como <b>borrador en el portal</b> y relee cada casilla; aquí se compara, se <b>aprueba</b> con nombre y, después del clic de presentar (siempre de una persona), se registra el número. Nada de esto escribe en Odoo ni presenta por sí solo.</div>'+
     '<div class="fila"><select id="hzPeriodo"></select><select id="hzImp"><option value="">todos los formularios</option><option value="150">150 · IVA</option><option value="270">270 · informativa</option><option value="102">102 · renta</option></select>'+
     '<button class="b gh" id="hzIr">Ver</button><span style="flex:1"></span><button class="b gh" data-correr="hacienda">Preparar ahora</button><button class="b gh" id="hzNotificar">Notificar el resumen</button></div>'+
-    '<div id="hzParam" class="sub"></div><div id="hzTabla">Cargando…</div></section><section id="hzDetalle" hidden></section>'+panelPlugin();
+    '<div id="hzParam" class="sub"></div><div id="hzFlujo"></div><div id="hzTabla">Cargando…</div></section><section id="hzDetalle" hidden></section>'+panelPlugin();
 };
 // El plugin «Oficina Hacienda»: estado (verde si se conectó hace poco), descarga y cómo instalarlo.
 function panelPlugin(){
@@ -1125,6 +1137,7 @@ function pintarHacienda(j){
   var el=$("#hzTabla"); if(!el) return; S.hacienda=j;
   var per=$("#hzPeriodo"); if(per && per.options.length!==j.periodos.length){ per.innerHTML=j.periodos.map(function(p){ return '<option value="'+esc(p)+'"'+(p===j.periodo?' selected':'')+'>'+esc(p)+'</option>'; }).join("") || '<option value="">sin periodos</option>'; }
   $("#hzParam").innerHTML='Juez de IA: '+(j.parametros.juezIA?'<b>disponible</b>':'no (falta CLAUDE_API_KEY)')+' · Resumen a: '+(j.parametros.notificarA?'<b>'+esc(j.parametros.notificarA)+'</b>':'(HACIENDA_NOTIFICAR vacío: se pide al notificar)')+(j.parametros.smtp?'':' · sin SMTP: el correo queda en borrador');
+  pintarFlujoHacienda(j.flujo||[]);
   if(!j.declaraciones.length){ el.innerHTML='<div class="sub" style="margin-top:8px">Todavía no hay declaraciones preparadas. Pulse «Preparar ahora» (o corre con los agentes del mes).</div>'; return; }
   el.innerHTML=tabla(["Compañía","Formulario","Periodo",{t:"A pagar",n:1},{t:"A favor",n:1},"Juez","Estado","Portal",""], j.declaraciones.map(function(d){ var s=SEM[d.semaforo]||["—","neutro"], e=EST_DECL[d.estado]||[d.estado,"neutro"];
     return [esc(d.compania), esc(d.formulario)+(d.porValidar?'<div class="sub">por validar</div>':''), esc(d.periodo), d.totales.pagar!=null?mon(d.totales.pagar):(d.totales.total!=null?mon(d.totales.total):'—'), d.totales.favor?mon(d.totales.favor):'<span class="sub">—</span>',
@@ -1132,6 +1145,15 @@ function pintarHacienda(j){
       '<span class="est '+e[1]+'">'+e[0]+'</span>'+(d.desactualizada?'<div class="sub" style="color:var(--critico)">cifras cambiaron</div>':'')+(d.numero?'<div class="sub">'+esc(d.numero)+'</div>':''),
       d.carga?(d.carga.diferencias?'<b style="color:var(--critico)">'+n(d.carga.diferencias)+' dif.</b>':'<span class="est ok">igual</span>')+(d.carga.difPrellenado?'<div class="sub">'+n(d.carga.difPrellenado)+' vs Hacienda</div>':''):'<span class="sub">—</span>',
       '<a href="#" data-ver-decl="'+d.id+'">ver</a>']; }));
+}
+// El flujo del periodo: qué hace el agente, qué el juez, qué el plugin y qué una persona, y en qué va cada paso.
+var EST_PASO = { hecho:["hecho","ok"], parcial:["en curso","alto"], atencion:["revisar","critico"], pendiente:["pendiente","neutro"], "no-disponible":["no disponible","neutro"] };
+function pintarFlujoHacienda(pasos){
+  var el=$("#hzFlujo"); if(!el) return;
+  if(!pasos.length){ el.innerHTML=""; return; }
+  el.innerHTML='<details style="margin:8px 0 12px"><summary class="sub" style="cursor:pointer">Flujo del periodo: '+pasos.filter(function(p){ return p.estado==="hecho"; }).length+' de '+pasos.length+' pasos hechos (ver quién hace cada uno)</summary>'+
+    tabla(["","Paso","Quién","Estado"], pasos.map(function(p,i){ var e=EST_PASO[p.estado]||[p.estado,"neutro"];
+      return ['<span class="sub">'+(i+1)+'</span>', '<b>'+esc(p.titulo)+'</b>'+(p.detalle&&p.detalle!=="—"?'<div class="sub">'+esc(p.detalle)+'</div>':''), '<span class="sub">'+esc(p.quien)+'</span>', '<span class="est '+e[1]+'">'+e[0]+'</span>']; }))+'</details>';
 }
 function verDeclaracion(id){
   api("/api/hacienda/"+id).then(function(d){ S.decl=d; var sec=$("#hzDetalle"); sec.hidden=false;
@@ -1492,6 +1514,7 @@ $("#main").addEventListener("click", function(ev){
     api("/api/autonomia/otorgar",{tipo:d.darAutonomia, compania:Number(d.cia), nota:nt}).then(function(j){ msg(j.mensaje); cargarAutonomia(); }).catch(function(e){ msg(e.message,true); }); }
   else if (d.revocarAutonomia){ var mr=prompt("¿Por qué se revoca? (vuelve a pasar todo por Aprobaciones)", ""); if(!mr) return;
     api("/api/autonomia/"+d.revocarAutonomia+"/revocar",{motivo:mr}).then(function(){ msg("Revocada."); cargarAutonomia(); }).catch(function(e){ msg(e.message,true); }); }
+  else if (t.id==="probarConexiones"){ ev.preventDefault(); $("#conexiones").innerHTML='<div class="sub">Probando…</div>'; cargarConexiones(true); }
   else if (d.irAmbiente){ api("/api/ambientes/"+encodeURIComponent(d.irAmbiente)+"/cambiar",{}).then(function(j){ location.href=(j.prefijo||"")+"/"; }).catch(function(e){ msg(e.message,true); }); }
   else if (t.id==="amProbar"){ var m=$("#amMsg"); m.textContent="Probando…"; m.style.color=""; api("/api/ambientes/probar", datosAmbiente()).then(function(r){ m.textContent="Conecta: "+n(r.companias)+" compañías, usuario "+r.usuario+"."; m.style.color="var(--ok)"; }).catch(function(e){ m.textContent=e.message; m.style.color="var(--critico)"; }); }
   else if (d.invitar){ invitar(d.invitar); }

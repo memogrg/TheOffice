@@ -325,3 +325,20 @@ test("log del 23 nov: el Director lleva las reglas fijas de la firma y «estado�
   assert.match(e.salud.texto, /Odoo rechaza la conexión/);
   assert.equal(e.fallosRecientes.length, 1); assert.equal(e.fallosRecientes[0].agente, "recepcion");
 });
+
+test("Las lecturas del Director piden a Odoo solo las compañías que el usuario de servicio tiene: una ajena no tumba la llamada y se explica", async () => {
+  const { director, raiz } = armar({ CLAUDE_API_KEY: "x" });
+  // la Oficina conoce tres compañías, pero el usuario de servicio solo tiene dos (como admin en el sandbox refrescado: 88 de 92)
+  writeFileSync(join(raiz, "data", "companias.json"), JSON.stringify([{ id: 144, name: "Ceiba" }, { id: 126, name: "Refugio Verde" }, { id: 82, name: "Lirio" }]));
+  const inst = JSON.parse(readFileSync(join(raiz, "test", "simulado", "instancia.json"), "utf8"));
+  inst["res.users"] = [{ id: 2, login: "admin", company_id: [144, "Ceiba"], company_ids: [144, 126] }];
+  writeFileSync(join(raiz, "test", "simulado", "instancia.json"), JSON.stringify(inst));
+  const odoo = director.corridas.crearCliente({ meta: { escribe: false } });
+  const { context, fuera } = await odoo.contextoPermitido([144, 126, 82], 126);
+  assert.deepEqual(context.allowed_company_ids, [126, 144], "la pedida primero, la ajena fuera");
+  assert.deepEqual(fuera, [82]);
+  const g = await director.ejecutarHerramienta("agrupar_odoo", { modelo: "account.move", dominio: [], agrupar: ["company_id"], compania: 144 }, "victor");
+  assert.ok(Array.isArray(g) && g.length > 0, "la lectura funciona aunque Lirio no sea del usuario");
+  const ajena = await director.ejecutarHerramienta("agrupar_odoo", { modelo: "account.move", dominio: [], agrupar: ["company_id"], compania: 82 }, "victor");
+  assert.match(ajena.error, /no tiene acceso a la compañía 82/);
+});

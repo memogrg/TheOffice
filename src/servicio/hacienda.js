@@ -124,7 +124,30 @@ export function resumen(d) {
   return { id: d.id, impuesto: d.impuesto, formulario: FORMULARIOS[d.impuesto]?.nombre || d.impuesto, compania: d.compania, companiaId: d.compania_id, periodo: d.periodo, estado: d.estado,
     semaforo: d.juez?.semaforo || null, observaciones: (d.juez?.observaciones || []).length, ia: Boolean(d.juez?.ia), totales: d.paquete.totales, porValidar: Boolean(d.paquete.porValidar),
     desactualizada: Boolean(d.desactualizada), carga: d.carga ? { fecha: d.carga.fecha, diferencias: d.carga.diferencias.length, difPrellenado: d.carga.difPrellenado ? d.carga.difPrellenado.length : null, borradorGuardado: d.carga.borradorGuardado } : null,
-    decidio: d.decidio, nota: d.nota, numero: d.numero_presentacion, presentadaEn: d.presentada_en, notificadaEn: d.notificada_en, actualizadaEn: d.actualizado_en || d.creado_en };
+    decidio: d.decidio, nota: d.nota, numero: d.numero_presentacion, presentadaEn: d.presentada_en, notificadaEn: d.notificada_en, actualizadaEn: d.actualizado_en || d.creado_en, decididoEn: d.decidido_en, creadoEn: d.creado_en };
+}
+
+// El flujo de un periodo, paso por paso y con quién lo hace: lo que la pestaña Hacienda muestra arriba
+// para que se vea qué corre el agente, qué el juez, qué el plugin y qué queda en manos de una persona.
+export function flujo(lista, { juezIA = false, plugin = null, ultimaCorrida = null } = {}) {
+  const d150 = lista.filter(d => d.impuesto === "150");
+  const n = f => d150.filter(f).length;
+  const sem = s => n(d => d.juez?.semaforo === s);
+  const conIA = n(d => d.juez?.ia), cargadas = n(d => d.carga), conDif = n(d => d.carga && d.carga.diferencias.length), aprobadas = n(d => ["aprobada", "presentada"].includes(d.estado)), presentadas = n(d => d.estado === "presentada"), rechazadas = n(d => d.estado === "rechazada"), notificadas = n(d => d.notificada_en);
+  const pluginOk = plugin && plugin.cuando && Date.now() - new Date(plugin.cuando).getTime() < 15 * 60e3;
+  const paso = (id, titulo, quien, estado, detalle) => ({ id, titulo, quien, estado, detalle });
+  return [
+    paso("preparar", "Preparar los paquetes desde Odoo", "agente Hacienda (automático, con los agentes del mes)", d150.length ? "hecho" : "pendiente", d150.length ? `${d150.length} declaraciones de IVA${ultimaCorrida ? ` · última corrida ${String(ultimaCorrida).slice(0, 16).replace("T", " ")}` : ""}` : "Pulse «Preparar ahora» o corra los agentes del mes"),
+    paso("juez", "Juez de reglas", "automático, en cada corrida", d150.length ? "hecho" : "pendiente", d150.length ? `${sem("verde")} en verde, ${sem("amarillo")} en amarillo, ${sem("rojo")} en rojo (el rojo frena)` : "—"),
+    paso("ia", "Juez de IA", juezIA ? "automático al pedirlo por declaración (botón «Juez de IA»)" : "no disponible: falta CLAUDE_API_KEY", !juezIA ? "no-disponible" : conIA ? (conIA === d150.length ? "hecho" : "parcial") : "pendiente", juezIA ? `${conIA} de ${d150.length} con lectura de IA` : "—"),
+    paso("revisar", "Revisión de cifras y ajustes (proporción, saldo anterior)", "contador, en la Oficina", n(d => d.ajustes && Object.keys(d.ajustes).length) ? "parcial" : "pendiente", `${n(d => d.ajustes && Object.keys(d.ajustes).length)} con ajustes guardados`),
+    paso("cargar", "Dejar el borrador en TRIBU-CR y releer cada casilla", "plugin «Oficina Hacienda», desde la computadora de quien declara", cargadas ? (cargadas === d150.length ? "hecho" : "parcial") : "pendiente", `${cargadas} cargadas${pluginOk ? " · plugin conectado" : plugin ? " · plugin sin conexión reciente" : " · plugin nunca conectado"}`),
+    paso("comparar", "Comparar lo releído con el paquete y con el prellenado", "automático al registrar la carga", cargadas ? (conDif ? "atencion" : "hecho") : "pendiente", cargadas ? `${conDif} con diferencias (bajan a rojo)` : "—"),
+    paso("aprobar", "Aprobar con nombre", "contador (sesión personal; en rojo exige nota)", aprobadas ? (aprobadas === d150.length ? "hecho" : "parcial") : "pendiente", `${aprobadas} aprobadas${rechazadas ? `, ${rechazadas} rechazadas` : ""}`),
+    paso("presentar", "Presentar (y pagar) en el portal", "siempre una persona; el plugin nunca toca Presentar", presentadas ? (presentadas === d150.length ? "hecho" : "parcial") : "pendiente", `${presentadas} presentadas`),
+    paso("registrar", "Registrar el número de presentación", "plugin o a mano («Registrar como presentada»)", presentadas ? "hecho" : "pendiente", `${presentadas} con número`),
+    paso("notificar", "Notificar el resumen del periodo", "contador («Notificar el resumen»); sale por correo si hay SMTP", notificadas ? "hecho" : "pendiente", notificadas ? `${notificadas} notificadas` : "—")
+  ];
 }
 // Lo que el plugin puede cargar: pendiente, sin rojo, con cifras al día.
 export const cargable = d => ["preparada", "revisada"].includes(d.estado) && d.juez?.semaforo !== "rojo" && !d.desactualizada;

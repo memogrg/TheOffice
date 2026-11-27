@@ -197,6 +197,26 @@ test("Ciclo: corrida → ajuste de proporción → carga del plugin con diferenc
   assert.ok(db.declaracion(d.id).notificada_en);
 });
 
+test("El flujo del periodo dice qué hace el agente, qué el juez, qué el plugin y qué una persona, y en qué va cada paso", async () => {
+  const { db, corridas } = servicio();
+  await corridas.correr("hacienda");
+  const lista = db.declaraciones({ periodo: "2026-02" });
+  let f = hacienda.flujo(lista, { juezIA: false, plugin: null });
+  const de = id => f.find(p => p.id === id);
+  assert.equal(de("preparar").estado, "hecho"); assert.match(de("preparar").detalle, /1 declaraciones de IVA/);
+  assert.equal(de("juez").estado, "hecho"); assert.match(de("juez").detalle, /1 en amarillo/);
+  assert.equal(de("ia").estado, "no-disponible"); assert.equal(de("cargar").estado, "pendiente"); assert.match(de("cargar").detalle, /plugin nunca conectado/);
+  assert.equal(de("presentar").quien.includes("siempre una persona"), true);
+  const d = lista.find(x => x.impuesto === "150");
+  hacienda.registrarCarga({ db, id: d.id, cuerpo: { campos: { pagar: 0 }, borradorGuardado: true }, quien: "plugin" });
+  db.decidirDeclaracion(d.id, "aprobada", "victor", null); db.presentarDeclaracion(d.id, { numero: "1" }, "victor");
+  f = hacienda.flujo(db.declaraciones({ periodo: "2026-02" }), { juezIA: true, plugin: { cuando: new Date().toISOString(), quien: "plugin (Victor)" } });
+  assert.equal(de("cargar").estado, "hecho"); assert.match(de("cargar").detalle, /plugin conectado/);
+  assert.equal(de("comparar").estado, "atencion", "la carga tuvo diferencias");
+  assert.equal(de("aprobar").estado, "hecho"); assert.equal(de("presentar").estado, "hecho"); assert.equal(de("registrar").estado, "hecho");
+  assert.equal(de("ia").estado, "pendiente");
+});
+
 test("El juez de IA no cambia cifras: agrega observaciones y solo puede empeorar el semáforo", async () => {
   const { db, corridas } = servicio({ CLAUDE_API_KEY: "sk-prueba" });
   await corridas.correr("hacienda");
