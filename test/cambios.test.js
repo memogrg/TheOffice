@@ -12,7 +12,7 @@ function instancia() {
   return {
     "res.company": [{ id: 1, name: "Uno" }, { id: 2, name: "Dos" }, { id: 3, name: "Tres" }, { id: 4, name: "Cuatro" }],
     "account.account": [
-      c(11, 1, "5.04.017.001.000.000", "Alimentación"), c(12, 1, "5.04.099", "Otros gastos"), c(13, 1, "1.01.012", "Créditos fiscales", "asset_current"),
+      c(11, 1, "5.04.017.001.000.000", "Alimentación"), c(12, 1, "5.04.099", "Otros gastos"), c(13, 1, "1.01.012", "Créditos fiscales", "asset_current"), c(14, 1, "1.01.013", "Rama mal tipada", "expense"),
       c(21, 2, "5.04.17.01", "Alimentación"), c(22, 2, "5.04.17.02", "Viáticos"),
       c(31, 3, "5.04.17.01", "Combustibles"),
       c(41, 4, "5.04.01", "Salarios")
@@ -53,6 +53,30 @@ test("Previsualizar: listo, otro significado, no existe, conflicto, rama ausente
   assert.match(i5[0].motivo, /últimos 90 días/);
 
   assert.match((await cambios.proponer({ corridas: armar(datos), db, propuso: "v", instruccion: { tipo: "crear", codigo: "1.9", nuevoNombre: "x", motivo: "m" } })).error, /tipo de cuenta/);
+  assert.match(r4.aviso, /plantilla Excel/);
+});
+
+test("Formato del código de la firma (dos dígitos por segmento), clase según el tipo y cuenta madre correcta", async () => {
+  const datos = instancia(), db = new BaseDeDatos(":memory:");
+  const crear = (codigo, tipoCuenta, extra = {}) => cambios.proponer({ corridas: armar(datos), db, propuso: "v", instruccion: { tipo: "crear", codigo, nuevoNombre: "Cuenta nueva", tipoCuenta, motivo: "m", ...extra } });
+  assert.match((await crear("5.4.17.9", "expense")).error, /dos dígitos por segmento/);
+  assert.match((await crear("5-04-17-09", "expense")).error, /dos dígitos por segmento/);
+  assert.match((await crear("1.01.17.09", "expense")).error, /empieza por 1 pero el tipo expense es de la clase 5/);
+  assert.equal(cambios.revisarCodigo("5.04.017.009.000.000", "expense"), null, "el código largo de Odoo también vale");
+  // recodificar: el código nuevo también se valida
+  assert.match((await cambios.proponer({ corridas: armar(datos), db, propuso: "v", instruccion: { tipo: "recodificar", codigo: "5.04.17.01", nuevoCodigo: "5.4.1", motivo: "m" } })).error, /dos dígitos por segmento/);
+  // cuenta madre de otra familia: un activo bajo una rama que en ese plan es de gasto
+  const r = await crear("1.01.13.01", "asset_current", { companias: [1] });
+  assert.equal(r.error, undefined, r.error);
+  const it = db.cambio(r.cambio.id).items[0];
+  assert.equal(it.estado, "revisar"); assert.match(it.motivo, /la cuenta padre no es la correcta/);
+  assert.equal(it.madre.codigo, "1.01.013");
+  // bien armada (código corto, madre 1.01.012 de la misma familia): lista
+  const ok = await crear("1.01.12.03", "asset_current", { companias: [1] });
+  assert.equal(db.cambio(ok.cambio.id).items[0].estado, "listo");
+  // sin cuenta madre en ese plan: a revisar, como antes
+  const sinMadre = await crear("5.04.17.09", "expense", { companias: [1] });
+  assert.match(db.cambio(sinMadre.cambio.id).items[0].motivo, /no tiene la cuenta madre 5.04.017/);
 });
 
 test("Ejecutar: bloqueado sin permiso; con permiso cambia solo lo incluido, revalida y verifica", async () => {

@@ -28,6 +28,8 @@ export const ITEMS = [
   { id: "hacienda", titulo: "Declaración de IVA preparada y presentada", vista: "hacienda", agente: "hacienda" },
   { id: "salarios", titulo: "Salarios por pagar en cero", vista: "hallazgos", agente: "controles" },
   { id: "variacion", titulo: "Variación de resultados revisada (±15 % contra 18 meses)", vista: "hallazgos", agente: "controles" },
+  { id: "costoVentas", titulo: "Ventas con su costo de ventas (compañías con inventario)", vista: "hallazgos", agente: "controles" },
+  { id: "capitalizacion", titulo: "Compras revisadas contra el umbral de capitalización", vista: "hallazgos", agente: "controles" },
   { id: "retroactivo", titulo: "Sin asientos tardíos en los meses ya entregados", vista: "hallazgos", agente: "controles" },
   { id: "candado", titulo: "Fecha de bloqueo puesta al entregar el mes", vista: "hallazgos", agente: "controles" }
 ];
@@ -89,7 +91,11 @@ function evaluar(it, cia, ctx) {
     case "recurrentes": {
       if (!delMes(ctx.recurrentes, mes)) return sinDatos("Recurrentes");
       const f = (ctx.recurrentes.faltantes || []).filter(x => x.companiaId === cia.id);
-      return f.length ? pend(`Faltan: ${f.slice(0, 5).map(x => x.proveedor).join(", ")}${f.length > 5 ? ` y ${f.length - 5} más` : ""}.`) : ok();
+      const d = (ctx.recurrentes.duplicados || []).filter(x => x.companiaId === cia.id);
+      const partes = [];
+      if (f.length) partes.push(`Faltan: ${f.slice(0, 5).map(x => x.proveedor).join(", ")}${f.length > 5 ? ` y ${f.length - 5} más` : ""}`);
+      if (d.length) partes.push(`Registrados dos veces (factura y pago): ${d.slice(0, 3).map(x => x.proveedor).join(", ")}${d.length > 3 ? " y más" : ""}`);
+      return partes.length ? pend(partes.join(". ") + ".") : ok();
     }
     case "documentos": {
       if (!ctx.documentos) return sinDatos("Documentos");
@@ -194,6 +200,17 @@ function evaluar(it, cia, ctx) {
       if (!delMes(ctx.controles, mes)) return sinDatos("Controles");
       const v = (ctx.controles.variaciones || []).filter(x => x.companiaId === cia.id);
       return v.length ? pend(`${plural(v.length, "cuenta fuera de lo normal", "cuentas fuera de lo normal")}: ${v.slice(0, 3).map(x => `${x.cuenta} (${x.variacionPct > 0 ? "+" : ""}${x.variacionPct} %)`).join(", ")}${v.length > 3 ? " y más" : ""}.`) : ok();
+    }
+    case "costoVentas": {
+      if (!delMes(ctx.controles, mes)) return sinDatos("Controles");
+      const x = (ctx.controles.ventasSinCosto || []).find(v => v.companiaId === cia.id);
+      return x ? pend(`Ventas ₡${colones(x.ventas)} sin costo de ventas${x.inventarioSube ? ` y el inventario subió ₡${colones(x.inventarioMes)}` : ""}.`) : ok();
+    }
+    case "capitalizacion": {
+      if (!delMes(ctx.controles, mes)) return sinDatos("Controles");
+      if (!ctx.controles.capitalizacion?.umbral) return ok("Sin umbral definido (CAPITALIZACION_UMBRAL): control no aplicado hasta que el contador lo fije.");
+      const it = (ctx.controles.capitalizacion.items || []).filter(i => i.companiaId === cia.id);
+      return it.length ? pend(`${plural(it.length, "compra por revisar", "compras por revisar")}: ${it.slice(0, 3).map(i => `${i.proveedor || i.asiento} ₡${colones(i.monto)} (${i.caso.replace(/-/g, " ")})`).join(", ")}${it.length > 3 ? " y más" : ""}.`) : ok();
     }
     case "retroactivo": {
       if (!delMes(ctx.controles, mes)) return sinDatos("Controles");

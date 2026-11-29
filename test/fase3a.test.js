@@ -76,6 +76,33 @@ test("Recurrentes: detecta el servicio que faltó en el mes y el que vino con mo
   assert.equal(r2.faltantes.length, 0);
 });
 
+test("Recurrentes: el gasto de un servicio registrado dos veces (con la factura y con el pago) en el mes", async () => {
+  let id = 0;
+  const f = (partner, fecha, monto, extra = {}) => ({ id: ++id, move_type: "in_invoice", state: "posted", company_id: CIA, partner_id: partner, invoice_date: fecha, amount_total: monto, currency_id: [1, "CRC"], name: `FAC/${id}`, ...extra });
+  const luz = [10, "CNFL"], agua = [13, "AyA"];
+  const meses = ["2026-01", "2026-02", "2026-03", "2026-04", "2026-05", "2026-06", "2026-07"];
+  const moves = [...meses.map(m => f(luz, `${m}-10`, 50000)), ...meses.map(m => f(agua, `${m}-12`, 8000))];
+  const facLuzJul = moves[6], facAguaJul = moves[13];
+  // el pago de la luz de julio se asentó otra vez a gasto (asiento manual); el del agua fue a la cuenta por pagar (bien)
+  const pagoLuz = { id: ++id, move_type: "entry", state: "posted", company_id: CIA, partner_id: luz, name: "PAGO/7", invoice_date: false };
+  const pagoAgua = { id: ++id, move_type: "entry", state: "posted", company_id: CIA, partner_id: agua, name: "PAGO/8", invoice_date: false };
+  const lineas = [
+    { id: 901, company_id: CIA, partner_id: luz, move_id: [facLuzJul.id, facLuzJul.name], account_id: [50, "Electricidad"], date: "2026-07-10", parent_state: "posted", balance: 50000 },
+    { id: 902, company_id: CIA, partner_id: luz, move_id: [pagoLuz.id, "PAGO/7"], account_id: [50, "Electricidad"], date: "2026-07-20", parent_state: "posted", balance: 50000 },
+    { id: 903, company_id: CIA, partner_id: agua, move_id: [facAguaJul.id, facAguaJul.name], account_id: [52, "Agua"], date: "2026-07-12", parent_state: "posted", balance: 8000 },
+    { id: 904, company_id: CIA, partner_id: agua, move_id: [pagoAgua.id, "PAGO/8"], account_id: [21, "Proveedores"], date: "2026-07-22", parent_state: "posted", balance: 8000 }
+  ];
+  const odoo = new OdooSimulado({ "account.move": [...moves, pagoLuz, pagoAgua], "account.move.line": lineas,
+    "account.account": [{ id: 50, name: "Electricidad", account_type: "expense" }, { id: 52, name: "Agua", account_type: "expense" }, { id: 21, name: "Proveedores", account_type: "liability_payable" }] });
+  const r = await recurrentes.ejecutar({ odoo, cfg: { RECURRENTES_MES: "2026-07" }, log: silencio });
+  assert.equal(r.totales.recurrentes, 2); assert.equal(r.faltantes.length, 0); assert.equal(r.desvios.length, 0);
+  assert.equal(r.duplicados.length, 1);
+  const d = r.duplicados[0];
+  assert.equal(d.proveedor, "CNFL"); assert.equal(d.enFacturas, 50000); assert.equal(d.enAsientos, 50000); assert.equal(d.duplicado, 50000);
+  assert.deepEqual(d.asientos, ["PAGO/7"]); assert.deepEqual(d.cuentas, ["Electricidad"]);
+  assert.ok(r.alertas.some(a => /registrado dos veces/.test(a.texto)));
+});
+
 test("Bancos: al día, atrasada, en borrador, nunca conciliada, sin movimiento y fechas en el futuro", async () => {
   const j = (id, nombre, cuenta, company = CIA) => ({ id, type: "bank", name: nombre, company_id: company, default_account_id: [cuenta, `Banco ${cuenta}`] });
   const c = (id, cuenta, state, end, company = CIA) => ({ id, company_id: company, account_id: [cuenta, `Banco ${cuenta}`], name: `conc ${id}`, state, end_date: end, book_balance: 1000, initial_balance: 900 });

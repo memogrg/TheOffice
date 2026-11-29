@@ -44,6 +44,27 @@ test("Registro e importación: vida en años, residual, lo ya depreciado afuera 
   assert.equal(db.activos().find(a => a.compania === "Lirio").vida_meses, 60);
 });
 
+test("Vidas útiles de la firma cuando no se da la vida, terrenos no, y la revaluación toma la vida que le queda al activo asociado", async () => {
+  const datos = instancia(), db = new BaseDeDatos(":memory:");
+  const reg = d => srv.registrar({ corridas: armar(datos), db, quien: "victor", d: { compania: "Ceiba", cuentaAcumulada: "1.02.090.003", cuentaGasto: "5.04.030", costo: 1000000, inicio: "2026-01", ...d } });
+  const a1 = await reg({ descripcion: "Escritorios y sillas recepción", categoria: "Mobiliario" });
+  assert.equal(a1.error, undefined, a1.error); assert.equal(a1.activo.vida_meses, 120); assert.match(a1.notas[0], /10 años .* muebles/);
+  const a2 = await reg({ descripcion: "Laptop Dell contabilidad" });
+  assert.equal(a2.activo.vida_meses, 60); assert.equal(a2.activo.categoria, "Equipo de cómputo");
+  assert.equal((await reg({ descripcion: "Camioneta Hilux" })).activo.vida_meses, 120);
+  assert.equal((await reg({ descripcion: "Bodega en Cartago", categoria: "Inmuebles" })).activo.vida_meses, 600);
+  assert.equal((await reg({ descripcion: "Surtidor isla 2", categoria: "Equipo de estación de servicio" })).activo.vida_meses, 120);
+  assert.match((await reg({ descripcion: "Terreno en Alajuela" })).error, /terrenos no se deprecian/);
+  assert.match((await reg({ descripcion: "Cosa sin categoría" })).error, /categoría conocida/);
+  // revaluación: la camioneta (120 meses desde 2026-01) revaluada en 2027-01 → le quedan 108
+  const camioneta = db.activos().find(a => /Hilux/.test(a.descripcion));
+  const rev = await reg({ descripcion: "Revaluación camioneta Hilux", costo: 500000, inicio: "2027-01", activoAsociado: "Hilux" });
+  assert.equal(rev.error, undefined, rev.error); assert.equal(rev.activo.vida_meses, 108); assert.match(rev.activo.referencia, new RegExp(`Revaluación del activo #${camioneta.id}`));
+  assert.equal((await reg({ descripcion: "Revaluación camioneta", costo: 1, inicio: "2027-01", activoAsociado: String(camioneta.id) })).activo.vida_meses, 108);
+  assert.match((await reg({ descripcion: "Revaluación bodega", costo: 1, inicio: "2027-01" })).error, /necesita el activo asociado/);
+  assert.match((await reg({ descripcion: "Revaluación X", costo: 1, inicio: "2027-01", activoAsociado: "no existe" })).error, /No hay un activo registrado/);
+});
+
 test("Agente: asiento con meses atrasados, no duplica lo depreciado a mano, baja y lo aplicado no se repite", async () => {
   const datos = instancia(), db = new BaseDeDatos(":memory:");
   const reg = d => srv.registrar({ corridas: armar(datos), db, quien: "victor", d });

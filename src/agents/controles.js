@@ -6,12 +6,17 @@
 //   · Salarios por pagar en cero al cierre.
 //   · Cobros y pagos sin contacto (cuentas por cobrar o pagar sin tercero).
 //   · Variación de ±15 % por cuenta de resultados contra el promedio móvil de 18 meses (sin diciembre).
+//   · Ventas sin costo de ventas en compañías con inventario (el inventario sube en vez de bajar).
+//   · Criterio de capitalización: compras a gasto por encima del umbral de la firma, activos por
+//     debajo, y lo que queda cerca del umbral, que se consulta.
 // No escribe nada: los candados se ponen en Odoo; lo demás se corrige en su pestaña.
 //
 // Configuración: CONTROLES_MES (AAAA-MM), CONTROLES_DIA_ENTREGA (20: día del mes siguiente a partir
 // del cual un asiento del mes anterior cuenta como tardío, salvo que la Oficina tenga la fecha real
 // del cierre), CONTROLES_MESES (3: meses hacia atrás que se revisan), CONTROLES_VARIACION (15, %),
-// CONTROLES_MINIMO (100000: diferencia mínima en colones para avisar una variación).
+// CONTROLES_MINIMO (100000: diferencia mínima en colones para avisar una variación),
+// CAPITALIZACION_UMBRAL (colones; vacío = el contador todavía no lo definió y el control se omite),
+// CAPITALIZACION_MARGEN (20, %: a esa distancia del umbral se consulta en vez de decidir).
 import { idDe, nombreDe, r2, rangoMes, ultimaFechaPorCompania, mesAEvaluar, sumarPorCuenta, leerCuentas, colones } from "../lib/contable.js";
 import { sumarMeses } from "../lib/meses.js";
 
@@ -32,6 +37,7 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
   const dia = Math.min(28, Math.max(1, Number(cfg.CONTROLES_DIA_ENTREGA || 20)));
   const atras = Math.max(1, Number(cfg.CONTROLES_MESES || 3));
   const umbralPct = Number(cfg.CONTROLES_VARIACION || 15), minimo = Number(cfg.CONTROLES_MINIMO || 100000);
+  const umbralCap = Number(String(cfg.CAPITALIZACION_UMBRAL || "").replace(/[^\d.]/g, "")) || 0, margenCap = Number(cfg.CAPITALIZACION_MARGEN || 20) / 100;
   const [dM, hM] = rangoMes(mes);
   log(`Controles de cierre de ${mes}`);
 
@@ -122,10 +128,52 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
   }
   variaciones.sort((a, b) => Math.abs(b.diferencia) - Math.abs(a.diferencia));
 
+  // --- Ventas sin costo de ventas en compañías con inventario (control 9 de la firma)
+  const esInventario = c => c && c.tipo === "asset_current" && /(inventario|mercader|existencia)/i.test(c.nombre || "");
+  const ventasSinCosto = [];
+  try {
+    const porCia = new Map();
+    const resMes = await sumarPorCuenta(odoo, [["date", ">=", dM], ["date", "<", hM], ["account_id.account_type", "in", RESULTADOS]], { campos: ["balance:sum"] });
+    const tipos = await leerCuentas(odoo, [...resMes.values()].map(x => x.cuentaId));
+    const de = f => porCia.get(f.companiaId) || porCia.set(f.companiaId, { companiaId: f.companiaId, compania: f.compania, ventas: 0, costo: 0, inventarioSaldo: 0, inventarioMes: 0, cuentasInventario: 0 }).get(f.companiaId);
+    for (const f of resMes.values()) { const t = tipos.get(f.cuentaId)?.tipo; if (t === "income") de(f).ventas += -f.balance; else if (t === "expense_direct_cost") de(f).costo += f.balance; }
+    for (const f of saldos.values()) if (esInventario(cuentas.get(f.cuentaId))) { const x = de(f); x.inventarioSaldo += f.balance; x.cuentasInventario++; }
+    const invMes = await sumarPorCuenta(odoo, [["date", ">=", dM], ["date", "<", hM], ["account_id.account_type", "=", "asset_current"]], { campos: ["balance:sum"] });
+    const invCtas = await leerCuentas(odoo, [...invMes.values()].map(x => x.cuentaId));
+    for (const f of invMes.values()) if (esInventario(invCtas.get(f.cuentaId))) de(f).inventarioMes += f.balance;
+    for (const x of porCia.values()) {
+      if (!x.cuentasInventario || !(x.ventas > 1) || Math.abs(x.costo) > 1) continue;
+      ventasSinCosto.push({ ...x, ventas: r2(x.ventas), costo: r2(x.costo), inventarioSaldo: r2(x.inventarioSaldo), inventarioMes: r2(x.inventarioMes), inventarioSube: x.inventarioMes > 1 });
+    }
+    ventasSinCosto.sort((a, b) => (b.inventarioSube - a.inventarioSube) || b.ventas - a.ventas);
+  } catch (e) { log(`Sin revisar ventas sin costo: ${e.message}`); }
+
+  // --- Criterio de capitalización (control 10): compras del mes a gasto o a activo fijo contra el umbral
+  const capitalizacion = { umbral: umbralCap || null, margen: Math.round(margenCap * 100), items: [] };
+  if (umbralCap > 0) {
+    try {
+      const ls = await odoo.leerTodo("account.move.line", [["parent_state", "=", "posted"], ["move_id.move_type", "in", ["in_invoice", "in_refund"]], ["date", ">=", dM], ["date", "<", hM],
+        ["account_id.account_type", "in", ["expense", "asset_fixed"]]], ["company_id", "move_id", "account_id", "partner_id", "name", "balance", "date"]);
+      const ctas = await leerCuentas(odoo, [...new Set(ls.map(l => idDe(l.account_id)))]);
+      for (const l of ls) {
+        const c = ctas.get(idDe(l.account_id)), monto = Math.abs(Number(l.balance) || 0);
+        if (!c || monto < 1) continue;
+        const cerca = Math.abs(monto - umbralCap) <= umbralCap * margenCap;
+        const caso = cerca ? "cerca-del-umbral" : c.tipo === "expense" && monto >= umbralCap ? "gasto-sobre-umbral" : c.tipo === "asset_fixed" && monto < umbralCap ? "activo-bajo-umbral" : null;
+        if (!caso) continue;
+        capitalizacion.items.push({ caso, companiaId: idDe(l.company_id), compania: nombreCia.get(idDe(l.company_id)) || nombreDe(l.company_id), asiento: nombreDe(l.move_id), fecha: l.date, proveedor: nombreDe(l.partner_id) || null,
+          linea: l.name || "", cuenta: c.nombre, cuentaId: c.id ?? idDe(l.account_id), tipo: c.tipo, monto: r2(monto) });
+      }
+      capitalizacion.items.sort((a, b) => b.monto - a.monto);
+    } catch (e) { log(`Sin revisar capitalización: ${e.message}`); }
+  }
+  const capCuenta = caso => capitalizacion.items.filter(i => i.caso === caso).length;
+
   const sinCandado = candados.filter(c => c.estado === "sin-candado"), atrasados = candados.filter(c => c.estado === "atrasado");
   const totales = { mes, companias: cias.length, sinCandado: sinCandado.length, candadosAtrasados: atrasados.length, candadosAlDia: candados.length - sinCandado.length - atrasados.length,
     retroactivos: retroactivos.reduce((t, g) => t + g.asientos, 0), companiasConRetroactivos: new Set(retroactivos.map(g => g.companiaId)).size,
-    salariosConSaldo: salarios.length, sinContacto: sinContacto.reduce((t, x) => t + x.lineas, 0), variaciones: variaciones.length, diaEntrega: dia, mesesRevisados: atras };
+    salariosConSaldo: salarios.length, sinContacto: sinContacto.reduce((t, x) => t + x.lineas, 0), variaciones: variaciones.length, diaEntrega: dia, mesesRevisados: atras,
+    ventasSinCosto: ventasSinCosto.length, capitalizacionUmbral: umbralCap || null, gastoSobreUmbral: capCuenta("gasto-sobre-umbral"), activoBajoUmbral: capCuenta("activo-bajo-umbral"), cercaDelUmbral: capCuenta("cerca-del-umbral") };
 
   const alertas = [];
   if (retroactivos.length) alertas.push({ nivel: "alto", texto: `${totales.retroactivos} asientos de meses ya entregados fueron creados o modificados después de la entrega (${totales.companiasConRetroactivos} compañías, últimos ${atras} meses). Cada uno obliga a rehacer los estados de ese mes y los siguientes.`,
@@ -136,6 +184,12 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
     detalle: salarios.slice(0, 8).map(s => `${s.compania} — ${s.cuenta}: ₡${colones(s.saldo)}`) });
   if (variaciones.length) alertas.push({ nivel: "alto", texto: `${variaciones.length} cuentas de resultados se movieron más de ${umbralPct} % contra su promedio de 18 meses en ${mes} (recurrentes omitidos, gastos duplicados o montos anormales).`,
     detalle: variaciones.slice(0, 8).map(v => `${v.compania} — ${v.cuenta}: ₡${colones(v.actual)} contra ₡${colones(v.promedio)} (${v.variacionPct > 0 ? "+" : ""}${v.variacionPct} %)`) });
+  if (ventasSinCosto.length) alertas.push({ nivel: "alto", texto: `${ventasSinCosto.length} compañías con inventario vendieron en ${mes} sin registrar costo de ventas${ventasSinCosto.some(x => x.inventarioSube) ? " (en algunas el inventario subió en vez de bajar)" : ""}.`,
+    detalle: ventasSinCosto.slice(0, 8).map(x => `${x.compania}: ventas ₡${colones(x.ventas)}, costo ₡0, inventario ${x.inventarioMes >= 0 ? "+" : "−"}₡${colones(Math.abs(x.inventarioMes))} en el mes (saldo ₡${colones(x.inventarioSaldo)})`) });
+  if (!umbralCap) alertas.push({ nivel: "info", texto: "Sin umbral de capitalización: el contador lo define en CAPITALIZACION_UMBRAL (colones) y la Oficina revisa cada mes qué compras fueron a gasto por encima y a activo por debajo.", detalle: [] });
+  else if (capitalizacion.items.length) alertas.push({ nivel: totales.gastoSobreUmbral || totales.activoBajoUmbral ? "alto" : "info",
+    texto: `Criterio de capitalización (umbral ₡${colones(umbralCap)}): ${totales.gastoSobreUmbral} compras a gasto por encima, ${totales.activoBajoUmbral} a activo fijo por debajo y ${totales.cercaDelUmbral} cerca del umbral que hay que consultar.`,
+    detalle: capitalizacion.items.slice(0, 8).map(i => `${i.compania} — ${i.proveedor || i.asiento}: ₡${colones(i.monto)} a ${i.cuenta} (${i.caso.replace(/-/g, " ")})`) });
   if (sinContacto.length) alertas.push({ nivel: "info", texto: `${totales.sinContacto} apuntes de cuentas por cobrar o pagar sin contacto en ${mes}: no se pueden conciliar con su factura.`,
     detalle: sinContacto.slice(0, 8).map(x => `${x.compania}: ${x.lineas} apuntes (₡${colones(x.monto)})`) });
   if (!alertas.length) alertas.push({ nivel: "ok", texto: `Controles de cierre de ${mes} sin observaciones en ${cias.length} compañías.`, detalle: [] });
@@ -143,6 +197,6 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
   return {
     agente: meta.nombre, titulo: `Controles de cierre de ${mes}`, corrida: new Date().toISOString(),
     segundos: Math.round((Date.now() - t0) / 100) / 10, llamadasOdoo: odoo.llamadas,
-    mes, totales, candados, retroactivos, salarios, sinContacto, variaciones, alertas
+    mes, totales, candados, retroactivos, salarios, sinContacto, variaciones, ventasSinCosto, capitalizacion, alertas
   };
 }

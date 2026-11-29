@@ -20,11 +20,27 @@ export const escrituraCuentas = cfg => String(cfg.PERMITIR_ESCRITURA_CUENTAS || 
 const idDe = v => (Array.isArray(v) ? v[0] : v);
 const calza = (actual, esperado) => !esperado || norm(actual).includes(norm(esperado));
 
+// Formato del código en la firma: un dígito de clase y dos dígitos por segmento (5.04.17.01); Odoo 18
+// lo guarda largo (5.04.017.001.000.000) y canon() los iguala. Clase 1 activo, 2 pasivo, 3 patrimonio,
+// 4 ingresos, 5 gastos y costos: el tipo de Odoo tiene que ir con la clase, y la cuenta madre también.
+export const FORMATO_CODIGO = /^\d(\.\d{2,3})+$/;
+const CLASE_DE_FAMILIA = { asset: "1", liability: "2", equity: "3", income: "4", expense: "5" };
+const familia = tipo => String(tipo || "").split("_")[0];
+export function revisarCodigo(codigo, tipoCuenta = null) {
+  const c = String(codigo || "").trim();
+  if (!FORMATO_CODIGO.test(c)) return `El código «${c}» no sigue el formato de la firma: un dígito de clase y dos dígitos por segmento, separados por punto (por ejemplo 5.04.17.01).`;
+  const clase = CLASE_DE_FAMILIA[familia(tipoCuenta)];
+  if (clase && c[0] !== clase) return `El código «${c}» empieza por ${c[0]} pero el tipo ${tipoCuenta} es de la clase ${clase} (${Object.entries(CLASE_DE_FAMILIA).find(([, v]) => v === clase)[0]}).`;
+  return null;
+}
+
 // Revisa la instrucción sin Odoo.
 export function revisarInstruccion(x) {
   const e = [];
   if (!TIPOS.includes(x.tipo)) e.push(`Tipo inválido: use ${TIPOS.join(", ")}.`);
   if (!x.codigo) e.push("Falta el código de la cuenta.");
+  else if (x.tipo === "crear" || x.tipo === "recodificar") { const m = revisarCodigo(x.codigo, x.tipo === "crear" ? x.tipoCuenta : null); if (m) e.push(m); }
+  if (x.tipo === "recodificar" && x.nuevoCodigo) { const m = revisarCodigo(x.nuevoCodigo); if (m) e.push(m); }
   if (x.tipo === "renombrar" && !String(x.nuevoNombre || "").trim()) e.push("Falta el nombre nuevo.");
   if (x.tipo === "recodificar" && !String(x.nuevoCodigo || "").trim()) e.push("Falta el código nuevo.");
   if (x.tipo === "recodificar" && canon(x.nuevoCodigo) === canon(x.codigo)) e.push("El código nuevo es el mismo.");
@@ -50,9 +66,18 @@ export async function previsualizar(odoo, x, { companias, log = () => {} }) {
       if (actual) { items.push({ ...base, cuentaId: actual.id, actual: { codigo: actual.code, nombre: actual.name, tipo: actual.account_type }, estado: "ya-existe", motivo: "Ya hay una cuenta con ese código.", incluido: false }); continue; }
       // el padre (código sin el último nivel) indica que el plan de esa compañía tiene esa rama
       const partes = String(x.codigo).split("."), padre = partes.length > 2 ? canon(partes.slice(0, -1).join(".")) : null;
-      const tienePadre = !padre || plan.some(c => canon(c.code) === padre);
-      items.push({ ...base, cuentaId: null, actual: null, nuevo: { codigo: x.codigo, nombre: x.nuevoNombre, tipo: x.tipoCuenta },
-        estado: tienePadre ? "listo" : "revisar", motivo: tienePadre ? null : `El plan de esta compañía no tiene la cuenta madre ${padre}: revise que ese código tenga sentido aquí.` });
+      const madre = padre ? plan.find(c => canon(c.code) === padre) : null;
+      let motivo = null;
+      if (padre && !madre) motivo = `El plan de esta compañía no tiene la cuenta madre ${padre}: revise que ese código tenga sentido aquí.`;
+      else if (madre && familia(madre.account_type) !== familia(x.tipoCuenta)) motivo = `La cuenta madre ${madre.code} es «${madre.name}» (${madre.account_type}) y la nueva sería ${x.tipoCuenta}: la cuenta padre no es la correcta.`;
+      else {
+        // hermanas con otra forma de código (p. ej. 5.04.017.001 contra 5.04.17.1) delatan un código mal armado
+        const forma = c => String(c).split(".").map(seg => seg.length).join("-");
+        const hermanas = padre ? plan.filter(c => canon(c.code).startsWith(padre + ".") && canon(c.code).split(".").length === canon(x.codigo).split(".").length) : [];
+        if (hermanas.length && !hermanas.some(h => forma(canon(h.code)) === forma(canon(x.codigo)))) motivo = `Las cuentas hermanas bajo ${padre} tienen la forma ${hermanas[0].code}; el código ${x.codigo} no calza con ellas.`;
+      }
+      items.push({ ...base, cuentaId: null, actual: null, nuevo: { codigo: x.codigo, nombre: x.nuevoNombre, tipo: x.tipoCuenta }, madre: madre ? { codigo: madre.code, nombre: madre.name, tipo: madre.account_type } : null,
+        estado: motivo ? "revisar" : "listo", motivo });
       continue;
     }
     if (!actual) { items.push({ ...base, cuentaId: null, actual: null, estado: "no-existe", motivo: "No tiene una cuenta con ese código.", incluido: false }); continue; }
@@ -115,6 +140,7 @@ export async function proponer({ corridas, db, instruccion, propuso }) {
     tipoCuenta: x.tipoCuenta || null, companias: x.companias || null, excluir: x.excluir || null }, motivo: String(x.motivo).slice(0, 500), items }, propuso);
   return { cambio: { id: cambio.id, tipo: cambio.tipo, resumen: resumen(items) },
     revisar: items.filter(i => ["revisar", "conflicto", "otro-significado"].includes(i.estado)).slice(0, 15).map(i => `${i.compania}: ${i.motivo}`),
+    aviso: x.tipo === "crear" ? "Una cuenta nueva con saldo obliga a ajustar la plantilla Excel del cliente: antes de aprobarla, confirme que no exista ya una cuenta lógica equivalente (regla de la firma: no se crean cuentas si no hacen falta)." : null,
     siguiente: "Queda en Aprobaciones → Cambios al plan de cuentas. Revise compañía por compañía, excluya las que no correspondan y apruebe; ejecutarlo en Odoo requiere PERMITIR_ESCRITURA_CUENTAS=si." };
 }
 

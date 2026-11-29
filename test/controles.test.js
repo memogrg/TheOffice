@@ -24,9 +24,19 @@ function instancia() {
   lineas.push(ln(C1, 60, "Salarios por pagar", "2026-02-28", -450000), ln(C2, 60, "Salarios por pagar", "2026-02-15", -300000), ln(C2, 60, "Salarios por pagar", "2026-02-28", 300000));
   // Cobros sin contacto en febrero (Ceiba)
   lineas.push(ln(C1, 20, "Clientes", "2026-02-12", -50000, { partner_id: false }), ln(C1, 20, "Clientes", "2026-02-13", -1000, { partner_id: false }));
+  // Mango: tiene inventario, vendió en febrero, no registró costo de ventas y el inventario subió
+  const C3 = [3, "Mango"];
+  lineas.push(ln(C3, 30, "Inventario de mercadería", "2026-01-20", 800000), ln(C3, 30, "Inventario de mercadería", "2026-02-12", 150000),
+    ln(C3, 40, "Ventas", "2026-02-15", -600000), ln(C3, 20, "Clientes", "2026-02-15", 600000));
+  // Lirio: vende con costo (no sale)
+  lineas.push(ln(C2, 30, "Inventario de mercadería", "2026-01-20", 500000), ln(C2, 40, "Ventas", "2026-02-15", -300000), ln(C2, 70, "Costo de ventas", "2026-02-15", 180000), ln(C2, 30, "Inventario de mercadería", "2026-02-15", -180000));
+  // Facturas de proveedor de febrero para el criterio de capitalización (umbral 500 000 en el test)
+  const fac = (cia, name, cuenta, nombreCuenta, monto, prov) => { const m = mv(cia, name, "2026-02-08", "2026-02-08 10:00:00", "2026-02-08 10:00:00", { move_type: "in_invoice", partner_id: [prov, "Prov " + prov] });
+    lineas.push(ln(cia, cuenta, nombreCuenta, "2026-02-08", monto, { move_id: [m.id, name], partner_id: [prov, "Prov " + prov], name: name + " línea" })); return m; };
+  const facturas = [fac(C1, "FAC/1", 52, "Reparaciones", 900000, 11), fac(C1, "FAC/2", 80, "Mobiliario y equipo", 120000, 12), fac(C2, "FAC/3", 50, "Electricidad", 540000, 13), fac(C2, "FAC/4", 50, "Electricidad", 30000, 14)];
   return {
-    "res.company": [{ id: 1, name: "Ceiba", fiscalyear_lock_date: false, hard_lock_date: false, tax_lock_date: false }, { id: 2, name: "Lirio", fiscalyear_lock_date: false, hard_lock_date: "2026-01-31", tax_lock_date: false }],
-    "account.account": [{ id: 20, name: "Clientes", account_type: "asset_receivable" }, { id: 50, name: "Electricidad", account_type: "expense" }, { id: 51, name: "Teléfono", account_type: "expense" }, { id: 60, name: "Salarios por pagar", account_type: "liability_current" }],
+    "res.company": [{ id: 1, name: "Ceiba", fiscalyear_lock_date: false, hard_lock_date: false, tax_lock_date: false }, { id: 2, name: "Lirio", fiscalyear_lock_date: false, hard_lock_date: "2026-01-31", tax_lock_date: false }, { id: 3, name: "Mango", fiscalyear_lock_date: false, hard_lock_date: false, tax_lock_date: false }],
+    "account.account": [{ id: 20, name: "Clientes", account_type: "asset_receivable" }, { id: 30, name: "Inventario de mercadería", account_type: "asset_current" }, { id: 40, name: "Ventas", account_type: "income" }, { id: 50, name: "Electricidad", account_type: "expense" }, { id: 51, name: "Teléfono", account_type: "expense" }, { id: 52, name: "Reparaciones", account_type: "expense" }, { id: 60, name: "Salarios por pagar", account_type: "liability_current" }, { id: 70, name: "Costo de ventas", account_type: "expense_direct_cost" }, { id: 80, name: "Mobiliario y equipo", account_type: "asset_fixed" }],
     "account.journal": [{ id: 7, name: "Diario", type: "general", company_id: C1 }, { id: 8, name: "Diario Lirio", type: "general", company_id: C2 }],
     "account.move": [
       mv(C1, "ENE/1", "2026-01-10", "2026-01-12 10:00:00", "2026-01-12 10:00:00"),        // a tiempo
@@ -34,7 +44,8 @@ function instancia() {
       mv(C1, "ENE/3", "2026-01-25", "2026-02-02 09:00:00", "2026-03-01 15:30:00"),        // modificado después: tardío
       mv(C1, "DIC/1", "2025-12-05", "2025-12-06 09:00:00", "2026-01-25 09:00:00"),        // diciembre tocado el 25 de enero: tardío
       mv(C2, "ENE/9", "2026-01-15", "2026-02-27 09:00:00", "2026-02-27 09:00:00"),        // Lirio: tardío también (el candado se puso después)
-      mv(C1, "FEB/1", "2026-02-10", "2026-03-10 09:00:00", "2026-03-10 09:00:00")         // el mes evaluado no se revisa
+      mv(C1, "FEB/1", "2026-02-10", "2026-03-10 09:00:00", "2026-03-10 09:00:00"),        // el mes evaluado no se revisa
+      ...facturas
     ],
     "account.move.line": lineas
   };
@@ -62,6 +73,23 @@ test("Controles: candados, asientos tardíos por mes, salarios con saldo, cobros
   const v = r.variaciones[0]; assert.equal(v.cuenta, "Electricidad"); assert.equal(v.actual, 220000); assert.ok(v.variacionPct > 90 && v.variacionPct < 110, String(v.variacionPct)); assert.ok(v.mesesConDato >= 15);
   assert.ok(r.alertas.some(a => /asientos de meses ya entregados/.test(a.texto)));
   assert.ok(r.alertas.some(a => /sin fecha de bloqueo/.test(a.texto)));
+  // ventas sin costo: solo Mango (Lirio registró costo; Ceiba no tiene inventario)
+  assert.deepEqual(r.ventasSinCosto.map(x => [x.compania, x.ventas, x.inventarioMes, x.inventarioSube]), [["Mango", 600000, 150000, true]]);
+  assert.ok(r.alertas.some(a => /sin registrar costo de ventas/.test(a.texto)));
+  // sin umbral de capitalización: se avisa que el contador lo define
+  assert.equal(r.capitalizacion.umbral, null); assert.ok(r.alertas.some(a => /Sin umbral de capitalización/.test(a.texto)));
+});
+
+test("Controles: criterio de capitalización con umbral (gasto por encima, activo por debajo, cerca se consulta)", async () => {
+  const r = await controles.ejecutar({ odoo: new OdooSimulado(instancia()), cfg: { CONTROLES_MES: "2026-02", CAPITALIZACION_UMBRAL: "500000" }, log: silencio });
+  assert.equal(r.capitalizacion.umbral, 500000);
+  const casos = Object.fromEntries(r.capitalizacion.items.map(i => [i.asiento, i.caso]));
+  assert.equal(casos["FAC/1"], "gasto-sobre-umbral");      // 900 000 a Reparaciones
+  assert.equal(casos["FAC/2"], "activo-bajo-umbral");      // 120 000 a Mobiliario
+  assert.equal(casos["FAC/3"], "cerca-del-umbral");        // 540 000 (dentro del ±20 %)
+  assert.equal(casos["FAC/4"], undefined);                 // 30 000 a gasto: normal
+  assert.deepEqual([r.totales.gastoSobreUmbral, r.totales.activoBajoUmbral, r.totales.cercaDelUmbral], [1, 1, 1]);
+  assert.ok(r.alertas.some(a => /Criterio de capitalización \(umbral ₡500.000\)/.test(a.texto)), r.alertas.map(a => a.texto).join("\n"));
 });
 
 test("Controles: con la fecha real del cierre en la Oficina, el corte es esa fecha y no el día 20", async () => {

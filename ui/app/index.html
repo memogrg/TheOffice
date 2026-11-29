@@ -657,6 +657,8 @@ function pintarHallazgo(id, r){
       return [esc(f.compania), esc(f.proveedor)+(f.servicioPublico?' <span class="est alto">servicio</span>':""), n(Math.round(f.montoTipico)), esc(f.ultimoMes)]; })):'<div class="sub">Ninguno.</div>');
     h += '<h3 style="margin:12px 0 6px;font-size:13px">Montos fuera de lo normal</h3>'+((r.desvios||[]).length?tabla(["Compañía","Proveedor",{t:"Este mes",n:1},{t:"Típico",n:1},{t:"Desvío",n:1}], r.desvios.map(function(d){
       return [esc(d.compania), esc(d.proveedor), n(Math.round(d.monto)), n(Math.round(d.montoTipico)), (d.desvioPct>0?"+":"")+d.desvioPct+" %"]; })):'<div class="sub">Ninguno.</div>');
+    h += '<h3 style="margin:12px 0 6px;font-size:13px">Gasto registrado dos veces en '+esc(r.mes)+' (con la factura y con el pago)</h3>'+((r.duplicados||[]).length?tabla(["Compañía","Proveedor",{t:"En facturas",n:1},{t:"En otros asientos",n:1},{t:"De más",n:1},"Dónde"], r.duplicados.map(function(d){
+      return [esc(d.compania), esc(d.proveedor)+(d.servicioPublico?' <span class="est alto">servicio</span>':""), mon(d.enFacturas), mon(d.enAsientos), '<b>'+mon(d.duplicado)+'</b>', '<span class="sub mono">'+esc(d.facturas.join(", "))+' · '+esc(d.asientos.join(", "))+'</span><div class="sub">'+esc(d.cuentas.join(", "))+'</div>']; })):'<div class="sub">Ninguno.</div>');
   }
   if (id==="bancos") h += '<div class="sub" style="margin:6px 0">Se espera conciliado hasta <b>'+esc(r.esperadoHasta||"—")+'</b>.</div>'+tabla(["Compañía","Cuenta","Estado","Conciliada hasta",{t:"Atraso",n:1},"Borradores",{t:"Pendientes",n:1}],
     (r.cuentas||[]).filter(function(c){ return c.estado!=="al-dia" && c.estado!=="sin-movimiento"; }).map(function(c){ var e=ESTADO_BANCO[c.estado]||[c.estado,"neutro"];
@@ -686,6 +688,14 @@ function pintarHallazgo(id, r){
     if ((r.salarios||[]).length) h += '<h3 style="margin:12px 0 6px;font-size:13px">Salarios por pagar con saldo al cierre</h3>'+tabla(["Compañía","Cuenta",{t:"Saldo",n:1}], r.salarios.map(function(x){ return [esc(x.compania), esc(x.cuenta), mon(x.saldo)]; }));
     if ((r.variaciones||[]).length) h += '<h3 style="margin:12px 0 6px;font-size:13px">Cuentas de resultados fuera de lo normal (±15 % contra 18 meses)</h3>'+tabla(["Compañía","Cuenta",{t:"Este mes",n:1},{t:"Promedio",n:1},{t:"Variación",n:1}], r.variaciones.slice(0,150).map(function(v){
       return [esc(v.compania), esc(v.cuenta), mon(v.actual), mon(v.promedio), '<b>'+(v.variacionPct>0?"+":"")+v.variacionPct+' %</b>']; }));
+    if ((r.ventasSinCosto||[]).length) h += '<h3 style="margin:12px 0 6px;font-size:13px">Ventas sin costo de ventas (compañías con inventario)</h3>'+tabla(["Compañía",{t:"Ventas del mes",n:1},{t:"Costo de ventas",n:1},{t:"Inventario en el mes",n:1},{t:"Saldo inventario",n:1}], r.ventasSinCosto.map(function(x){
+      return [esc(x.compania), mon(x.ventas), mon(x.costo), (x.inventarioSube?'<span class="est alto">sube</span> ':'')+mon(x.inventarioMes), mon(x.inventarioSaldo)]; }));
+    var cap=r.capitalizacion||{};
+    if (!cap.umbral) h += '<div class="sub" style="margin:10px 0">Criterio de capitalización: sin umbral definido. El contador lo fija en <span class="mono">CAPITALIZACION_UMBRAL</span> (colones) y cada mes se revisan las compras a gasto por encima, a activo por debajo y las que quedan cerca (±'+n(cap.margen||20)+' %), que se consultan.</div>';
+    else if ((cap.items||[]).length){ var CASO={"gasto-sobre-umbral":["a gasto, supera el umbral: ¿activo?","alto"],"activo-bajo-umbral":["a activo, bajo el umbral: ¿gasto?","alto"],"cerca-del-umbral":["cerca del umbral: consultar","neutro"]};
+      h += '<h3 style="margin:12px 0 6px;font-size:13px">Criterio de capitalización (umbral '+mon(cap.umbral)+', ±'+n(cap.margen)+' % se consulta)</h3>'+tabla(["Compañía","Compra","Cuenta",{t:"Monto",n:1},"Caso"], cap.items.slice(0,150).map(function(i){ var c=CASO[i.caso]||[i.caso,"neutro"];
+        return [esc(i.compania), esc(i.proveedor||"")+'<div class="sub mono">'+esc(i.asiento)+' · '+esc(i.fecha)+(i.linea?' · '+esc(i.linea):"")+'</div>', esc(i.cuenta), mon(i.monto), '<span class="est '+c[1]+'">'+esc(c[0])+'</span>']; })); }
+    else if (cap.umbral) h += '<div class="sub" style="margin:10px 0">Criterio de capitalización (umbral '+mon(cap.umbral)+'): ninguna compra del mes por revisar.</div>';
     if ((r.sinContacto||[]).length) h += '<details style="margin-top:10px"><summary class="sub" style="cursor:pointer">'+n(t.sinContacto)+' apuntes de clientes o proveedores sin contacto</summary>'+tabla(["Compañía",{t:"Apuntes",n:1},{t:"Monto",n:1}], r.sinContacto.map(function(x){ return [esc(x.compania), n(x.lineas), mon(x.monto)]; }))+'</details>';
   }
   if (id==="datos"){
@@ -1192,14 +1202,16 @@ function accionDecl(ruta, cuerpo, ok){ api("/api/hacienda/"+S.decl.id+ruta, cuer
 V.activos = function(){
   return '<section><h2>Activos fijos</h2><div class="aviso">Para las compañías que no llevan sus activos en el módulo de Odoo y deprecian a mano: registre aquí cada activo con su costo, valor residual, vida útil y las cuentas de <b>depreciación acumulada</b> y <b>gasto</b>. Si ya se venía depreciando a mano, indique <b>hasta qué mes</b>: desde el siguiente lo propone el agente <b>Depreciación</b> en <b>Aprobaciones → Asientos</b>. Si en un mes la compañía ya depreció a mano, no se propone nada para no duplicar.</div>'+
     '<form class="fila" id="afForm"><select id="afCia" required><option value="">compañía…</option>'+opcionesCia()+'</select>'+
-    '<input class="f" id="afDesc" placeholder="activo (p. ej. Pickup Toyota placa …)" style="flex:1;min-width:200px" required><input class="f" id="afCat" placeholder="categoría" style="width:120px">'+
+    '<input class="f" id="afDesc" placeholder="activo (p. ej. Pickup Toyota placa …)" style="flex:1;min-width:200px" required><input class="f" id="afCat" placeholder="categoría" list="afCats" style="width:150px"><datalist id="afCats"><option value="Muebles"><option value="Equipo de cómputo"><option value="Vehículos"><option value="Inmuebles"><option value="Equipo de estación de servicio"><option value="Revaluación"></datalist>'+
     '<input class="f" id="afAcu" placeholder="cuenta dep. acumulada" style="width:160px" required><input class="f" id="afGas" placeholder="cuenta gasto depreciación" style="width:170px" required>'+
     '<input class="f" id="afCta" placeholder="cuenta del activo (opcional)" style="width:170px">'+
     '<input class="f" id="afCosto" placeholder="costo" style="width:120px" required><input class="f" id="afRes" placeholder="residual" style="width:100px">'+
-    '<input class="f" id="afVida" type="number" min="1" placeholder="vida (meses)" style="width:110px" required>'+
+    '<input class="f" id="afVida" type="number" min="1" placeholder="vida (meses; vacío = la de la firma)" style="width:200px" title="Si se deja vacío, se usa la vida estándar de la firma según la categoría: muebles 10 años, cómputo 5, vehículos 10, inmuebles 50, estación de servicio 10">'+
+    '<input class="f" id="afAsoc" placeholder="revaluación de (n.º o activo)" style="width:190px" title="Solo para revaluaciones: toma la vida que le queda al activo asociado">'+
     '<label class="sub">inicio <input class="f" id="afIni" type="month" required></label><label class="sub">depreciado a mano hasta <input class="f" id="afHecho" type="month"></label>'+
     '<button class="b" type="submit">Registrar</button></form>'+
-    '<div class="fila" style="margin-top:4px"><span class="sub">O suba la hoja de activos del cliente como <b>CSV</b>: compañía, activo, categoría, cuenta depreciación acumulada, cuenta gasto depreciación, costo, valor residual, vida útil (años o meses), inicio, depreciado hasta.</span></div>'+
+    '<div class="sub" style="margin:4px 0">Vida útil vacía = la estándar de la firma por categoría (muebles 10 años, cómputo 5, vehículos 10, inmuebles 50, estación de servicio 10). Los terrenos no se registran. Una revaluación toma la vida que le queda al activo asociado.</div>'+
+    '<div class="fila" style="margin-top:4px"><span class="sub">O suba la hoja de activos del cliente como <b>CSV</b>: compañía, activo, categoría, cuenta depreciación acumulada, cuenta gasto depreciación, costo, valor residual, vida útil (años o meses; vacía = la de la firma), inicio, depreciado hasta, activo asociado (revaluaciones).</span></div>'+
     '<div class="fila"><input type="file" id="afArchivo" accept=".csv,text/csv,text/plain"><select id="afCiaDef"><option value="">compañía (si la hoja no la trae)…</option>'+opcionesCia()+'</select>'+
     '<button class="b gh" id="afProbar">Revisar el archivo</button><button class="b" id="afImportar">Importar</button></div><div id="afImport"></div></section>'+
     '<section><h2>Registrados</h2><div class="fila"><select id="afFiltro"><option value="">todas las compañías</option>'+opcionesCia()+'</select><select id="afEstado"><option value="activo">en uso</option><option value="baja">dados de baja</option><option value="todos">todos</option></select><button class="b gh" id="afIr">Ver</button>'+
@@ -1228,7 +1240,7 @@ function importarActivos(probar){
   }; rd.readAsText(f);
 }
 /* ---------- Cierre de mes por cliente ---------- */
-var CORTO = { buzon:"Buzón", periodos:"Periodos", recurrentes:"Recurr.", documentos:"NC", cuentas:"Cuentas", borradores:"Borrad.", bancos:"Bancos", extractos:"Extract.", hacienda:"IVA", puente:"Puente", iva:"IVA", cambiario:"Dif. camb.", diferidos:"Diferid.", depreciacion:"Deprec.", asientos:"Asientos", estados:"Estados", salarios:"Salarios", variacion:"±15 %", retroactivo:"Tardíos", candado:"Candado" };
+var CORTO = { buzon:"Buzón", periodos:"Periodos", recurrentes:"Recurr.", documentos:"NC", cuentas:"Cuentas", borradores:"Borrad.", bancos:"Bancos", extractos:"Extract.", hacienda:"IVA", puente:"Puente", iva:"IVA", cambiario:"Dif. camb.", diferidos:"Diferid.", depreciacion:"Deprec.", asientos:"Asientos", estados:"Estados", salarios:"Salarios", variacion:"±15 %", costoVentas:"Costo vta.", capitalizacion:"Capitaliz.", retroactivo:"Tardíos", candado:"Candado" };
 var EST_ITEM_CM = { ok:["✓","ok","al día"], pendiente:["!","alto","pendiente"], "sin-datos":["?","critico","sin corrida del mes"], na:["–","neutro","no aplica"], revisado:["✓","neutro","dado por bueno"] };
 var EST_CM = { abierto:["con pendientes","alto"], listo:["listo para cerrar","ok"], cerrado:["cerrado","neutro"] };
 var AGENTES_MES = ["diagnostico","recurrentes","documentos","bancos","extractos","hacienda","cierre","estados","cambiario","diferidos","depreciacion","controles"];
@@ -1406,8 +1418,8 @@ $("#main").addEventListener("change", function(ev){
 $("#main").addEventListener("submit", function(ev){
   if (ev.target.id==="afForm"){ ev.preventDefault();
     var a={ compania:Number($("#afCia").value), descripcion:$("#afDesc").value.trim(), categoria:$("#afCat").value.trim()||null, cuentaAcumulada:$("#afAcu").value.trim(), cuentaGasto:$("#afGas").value.trim(),
-      cuentaActivo:$("#afCta").value.trim()||null, costo:$("#afCosto").value.trim(), residual:$("#afRes").value.trim()||0, vidaMeses:Number($("#afVida").value), inicio:$("#afIni").value, hechoHasta:$("#afHecho").value||null };
-    api("/api/activos", a).then(function(j){ msg("Registrado: "+mon(j.cuota)+" por mes hasta "+j.fin+"."); ev.target.reset(); cargarActivos(); }).catch(function(e){ msg(e.message,true); });
+      cuentaActivo:$("#afCta").value.trim()||null, costo:$("#afCosto").value.trim(), residual:$("#afRes").value.trim()||0, vidaMeses:$("#afVida").value?Number($("#afVida").value):null, inicio:$("#afIni").value, hechoHasta:$("#afHecho").value||null, activoAsociado:$("#afAsoc").value.trim()||null };
+    api("/api/activos", a).then(function(j){ msg("Registrado: "+mon(j.cuota)+" por mes hasta "+j.fin+"."+((j.notas||[]).length?" "+j.notas.join(" "):"")); ev.target.reset(); cargarActivos(); }).catch(function(e){ msg(e.message,true); });
     return; }
   if (ev.target.id==="dfForm"){ ev.preventDefault();
     var b={ compania:Number($("#dfCia").value), descripcion:$("#dfDesc").value.trim(), cuentaActivo:$("#dfAct").value.trim(), cuentaGasto:$("#dfGas").value.trim(),
@@ -1419,7 +1431,7 @@ $("#main").addEventListener("submit", function(ev){
   var b={ tipo:$("#cmTipo").value, codigo:$("#cmCodigo").value.trim(), nombreActual:$("#cmActual").value.trim()||null, nuevoCodigo:$("#cmNuevoCod").value.trim()||null,
     nuevoNombre:$("#cmNuevoNom").value.trim()||null, tipoCuenta:$("#cmTipoCta").value||null, companias:cias.length?cias:null, motivo:$("#cmMotivo").value.trim() };
   msg("Revisando el plan de cada compañía…"); var bt=ev.target.querySelector("button"); bt.disabled=true;
-  api("/api/cambios", b).then(function(j){ bt.disabled=false; var r=j.cambio.resumen; msg("Previsualización lista: "+r.incluidos+" compañías incluidas."); cargarCambios(); }).catch(function(e){ bt.disabled=false; msg(e.message,true); });
+  api("/api/cambios", b).then(function(j){ bt.disabled=false; var r=j.cambio.resumen; msg("Previsualización lista: "+r.incluidos+" compañías incluidas."+(j.aviso?" "+j.aviso:"")+((j.revisar||[]).length?" Por revisar: "+j.revisar.slice(0,3).join(" | "):"")); cargarCambios(); }).catch(function(e){ bt.disabled=false; msg(e.message,true); });
 });
 $("#main").addEventListener("click", function(ev){
   var t = ev.target.closest("button,a"); if(!t) return;
