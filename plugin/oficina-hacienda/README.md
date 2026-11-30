@@ -1,16 +1,22 @@
 # Plugin «Oficina Hacienda»
 
-Lleva al portal TRIBU-CR las declaraciones de IVA (formulario 150) que la Oficina ya preparó, las
-deja como **borrador**, relee cada casilla y lo reporta a la Oficina. Presentar y pagar siguen
-siendo clics de una persona, que entra al portal con su propio usuario: el plugin no conoce ni
-guarda credenciales.
+La Oficina contable desde el Claude de quien declara. Dos cosas:
+
+1. Lleva al portal TRIBU-CR las declaraciones de IVA (formulario 150) que la Oficina ya preparó, las
+   deja como **borrador**, relee cada casilla y lo reporta a la Oficina. Presentar y pagar siguen
+   siendo clics de una persona, que entra al portal con su propio usuario: el plugin no conoce ni
+   guarda credenciales.
+2. Responde, en **solo lectura**, cómo va cada cliente: estado de la Oficina y de Odoo, hallazgos de
+   cada agente, cierre de mes, reglas de la firma, y una vía al Director de la Oficina. No duplica
+   conocimiento: las reglas y las cifras viven en la Oficina; el plugin las lee.
 
 ## Qué trae
 
 | Componente | Qué hace |
 | --- | --- |
-| Skill `declarar-iva` | El paso a paso en el portal, las reglas (nunca presentar, nunca cambiar cifras) y la tabla casilla → campo del portal |
-| Servidor MCP `oficina` | Habla con `/api/hacienda` de la Oficina: declaraciones pendientes, detalle, registrar la carga y el número de presentación |
+| Skill `declarar-iva` | El paso a paso en el portal, las reglas (nunca presentar, nunca cambiar cifras) y la tabla casilla → campo del portal, levantada del formulario real |
+| Skill `oficina` | Cuándo usar cada lectura de la Oficina, cómo responder (cifras de la corrida, quién destraba cada pendiente) y qué no hacer nunca (aprobar, aplicar, enviar) |
+| Servidor MCP `oficina` | `declaraciones_pendientes`, `declaracion`, `registrar_carga`, `registrar_presentacion`, `estado_oficina`; y desde v0.4 `hallazgos`, `cierre_de_mes`, `companias`, `reglas_firma`, `preguntar_director` |
 
 Necesita **Claude in Chrome** para actuar en el navegador de la persona, con permiso solo para el
 sitio de Hacienda.

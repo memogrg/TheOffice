@@ -1,7 +1,17 @@
 {
   "name": "oficina-hacienda",
-  "version": "0.3.0",
-  "description": "Lleva al portal TRIBU-CR las declaraciones que la Oficina preparó (IVA formulario 150): las deja como borrador, relee cada casilla y reporta a la Oficina. Presentar sigue siendo un clic de una persona.",
-  "author": { "name": "Oficina (TheOffice)" },
-  "keywords": ["hacienda", "tribu-cr", "iva", "costa-rica", "odoo"]
+  "version": "0.4.0",
+  "description": "La Oficina contable (TheOffice) desde Claude: lleva al portal TRIBU-CR las declaraciones de IVA que la Oficina preparó (borrador, relectura y reporte; presentar sigue siendo un clic de una persona) y responde, en solo lectura, cómo va cada cliente: estado, hallazgos de los agentes, cierre de mes, reglas de la firma y el Director.",
+  "author": {
+    "name": "Oficina (TheOffice)"
+  },
+  "keywords": [
+    "hacienda",
+    "tribu-cr",
+    "iva",
+    "costa-rica",
+    "odoo",
+    "cierre de mes",
+    "contabilidad"
+  ]
 }

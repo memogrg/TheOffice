@@ -157,6 +157,14 @@ export function crearApi(opciones) {
 
   // --- reglas contables dictadas en el chat (propuestas por el Director, aprobadas por un contable)
   ruta("GET", "/api/reglas", (q, p, c, quien, ctx) => ctx.db.reglas({ estado: q.estado || "propuesta" }));
+  // Las reglas duras de la firma (data/reglas-firma.md): la copia del inquilino si la editaron, si no la del repo.
+  // Las lee el Director en cada turno y el plugin se las lleva al Claude de quien declara.
+  ruta("GET", "/api/reglas-firma", (q, p, c, quien, ctx) => {
+    for (const r of [join(ctx.raiz, "data", "reglas-firma.md"), join(raizProyecto, "data", "reglas-firma.md")]) {
+      if (existsSync(r)) return { fuente: r === join(ctx.raiz, "data", "reglas-firma.md") ? "inquilino" : "repo", texto: readFileSync(r, "utf8").slice(0, 16_000) };
+    }
+    return { fuente: null, texto: "" };
+  });
   ruta("POST", "/api/reglas/:id/rechazar", (q, p, cuerpo, quien, ctx) => ({ ok: ctx.db.decidirRegla(Number(p.id), "rechazada", quien) }));
   ruta("POST", "/api/reglas/:id/aprobar", async (q, p, cuerpo, quien, ctx) => {
     const r = ctx.db.regla(Number(p.id));

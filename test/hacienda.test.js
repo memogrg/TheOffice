@@ -2,7 +2,7 @@
 // juez de reglas y de IA, ciclo preparada → cargada → aprobada → presentada, notificación.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -142,7 +142,10 @@ test("Exoneraciones (TecnoDEM): la venta a zona franca sale de la tarifa y va a 
 
 function servicio(extraCfg = {}) {
   const raiz = mkdtempSync(join(tmpdir(), "hacienda-"));
-  writeFileSync(join(raiz, "sim.json"), JSON.stringify(instancia()));
+  const inst = instancia();
+  writeFileSync(join(raiz, "sim.json"), JSON.stringify(inst));
+  mkdirSync(join(raiz, "data"), { recursive: true });
+  writeFileSync(join(raiz, "data", "companias.json"), JSON.stringify((inst["res.company"] || []).map(c => ({ id: c.id, name: c.name }))));
   const db = new BaseDeDatos(":memory:");
   const cfg = { ODOO_SIMULADO: "sim.json", HACIENDA_MES: "2026-02", ...extraCfg };
   return { raiz, db, cfg, corridas: new Corridas({ db, cfg, raiz, raizProyecto: RAIZ }) };
@@ -291,7 +294,22 @@ test("El servidor MCP del plugin habla con la Oficina: lista pendientes, registr
     assert.equal(ini.result.serverInfo.name, "oficina-hacienda");
     hijo.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
     const lista = await pedir(2, "tools/list", {});
-    assert.deepEqual(lista.result.tools.map(t => t.name), ["declaraciones_pendientes", "declaracion", "registrar_carga", "registrar_presentacion", "estado_oficina"]);
+    assert.deepEqual(lista.result.tools.map(t => t.name), ["declaraciones_pendientes", "declaracion", "registrar_carga", "registrar_presentacion", "estado_oficina", "hallazgos", "cierre_de_mes", "companias", "reglas_firma", "preguntar_director"]);
+    // v0.4: la Oficina en solo lectura desde el Claude de quien declara
+    const est = JSON.parse((await pedir(20, "tools/call", { name: "estado_oficina", arguments: {} })).result.content[0].text);
+    assert.ok(est.conexiones && est.conexiones.odoo && est.ultimasCorridas && est.ultimasCorridas.hacienda, JSON.stringify(est).slice(0, 300));
+    const hz = JSON.parse((await pedir(21, "tools/call", { name: "hallazgos", arguments: { agente: "hacienda", maximo: 1 } })).result.content[0].text);
+    assert.ok(Array.isArray(hz.alertas) && hz.resumen.length === 1 && hz.resumen_total >= 1 && hz.totales, "listas recortadas con su total: " + Object.keys(hz).join(","));
+    const cias = JSON.parse((await pedir(22, "tools/call", { name: "companias", arguments: { buscar: "ceiba" } })).result.content[0].text);
+    assert.equal(cias.length, 1); assert.equal(cias[0].nombre, "Ceiba");
+    const cm = JSON.parse((await pedir(23, "tools/call", { name: "cierre_de_mes", arguments: { compania: cias[0].id } })).result.content[0].text);
+    assert.ok(cm.companias && cm.companias.length === 1 && cm.companias[0].items.length > 10, JSON.stringify(cm).slice(0, 200));
+    const reglas = JSON.parse((await pedir(24, "tools/call", { name: "reglas_firma", arguments: {} })).result.content[0].text);
+    assert.match(reglas.texto, /5\.04\.02\.04/); assert.equal(reglas.fuente, "repo");
+    const dir = await pedir(25, "tools/call", { name: "preguntar_director", arguments: { mensaje: "¿cómo va?" } });
+    assert.equal(dir.result.isError, true, "sin Director configurado la Oficina responde 503 y el plugin lo dice");
+    assert.match(dir.result.content[0].text, /Director no está configurado/);
+    assert.ok(lista.result.tools.find(t => t.name === "preguntar_director").description.includes("Solo lee"));
     const pend = JSON.parse((await pedir(3, "tools/call", { name: "declaraciones_pendientes", arguments: {} })).result.content[0].text);
     assert.equal(pend.declaraciones.length, 1);
     const id = pend.declaraciones[0].id;
@@ -311,7 +329,7 @@ test("El servidor MCP del plugin habla con la Oficina: lista pendientes, registr
     assert.equal(descarga.status, 200); assert.equal(descarga.headers.get("content-type"), "application/zip"); assert.match(descarga.headers.get("content-disposition"), /oficina-hacienda\.plugin/);
     const { leerZip } = await import("../src/lib/archivos.js");
     const nombres = leerZip(Buffer.from(await descarga.arrayBuffer())).map(a => a.nombre).sort();
-    assert.ok(nombres.includes(".claude-plugin/plugin.json") && nombres.includes(".mcp.json") && nombres.includes("servidor/index.js") && nombres.includes("skills/declarar-iva/SKILL.md"), nombres.join(", "));
+    assert.ok(nombres.includes(".claude-plugin/plugin.json") && nombres.includes(".mcp.json") && nombres.includes("servidor/index.js") && nombres.includes("skills/declarar-iva/SKILL.md") && nombres.includes("skills/oficina/SKILL.md"), nombres.join(", "));
     assert.equal((await fetch(`${url}${estado.plugin.descarga}`)).status, 401, "sin entrar no se descarga");
   } finally { hijo.kill(); api.close(); }
 });
