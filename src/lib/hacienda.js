@@ -194,6 +194,7 @@ export function juezDeReglas(p) {
       if (v(x.anterior.credito, p.totales.soportado) > 0.5 && Math.abs(p.totales.soportado - x.anterior.credito) > 100000) ob("variacion", "alto", `El IVA pagado cambió ${Math.round(v(x.anterior.credito, p.totales.soportado) * 100)}% contra el mes anterior (₡${colones(x.anterior.credito)} → ₡${colones(p.totales.soportado)}).`);
     }
     if (!p.totales.ventas && !p.totales.compras) ob("actividad", "info", "Sin ventas ni compras en el periodo: la declaración va en cero (si la compañía sigue activa ante Hacienda, igual se presenta).");
+    else if (!p.totales.ventas && p.totales.soportado > 0) ob("sin-ventas", "alto", `Sin ventas en el periodo y ₡${colones(p.totales.soportado)} de IVA pagado: el portal lo manda entero a gasto para utilidades (crédito 0) salvo que se marque «Aunque no declaro ventas, requiero usar créditos». Decidir antes de cargar; la Oficina lo calculó como crédito.`);
     if (p.totales.favor > 0) ob("favor", "info", `Queda un saldo a favor de ₡${colones(p.totales.favor)} para el periodo siguiente.`);
   }
   if (p.impuesto === "102") {
@@ -211,13 +212,17 @@ export const semaforoDe = obs => (obs.some(o => o.nivel === "critico") ? "rojo" 
 
 // Comparación del paquete con lo que se leyó en el portal (o con el prellenado de Hacienda).
 // leido: { casillaId: monto }. Devuelve las diferencias.
+// El portal recalcula el IVA de cada tarifa desde la base (base × tasa, redondeado una vez), mientras
+// Odoo redondea línea por línea: en esas casillas se admite ₡1 por documento de diferencia.
 export function comparar(p, leido = {}, { tolerancia = 1 } = {}) {
   const dif = [];
   for (const c of p.casillas) {
     if (!(c.id in leido)) continue;
     const v = Number(leido[c.id]);
     if (!Number.isFinite(v)) { dif.push({ casilla: c.id, etiqueta: c.etiqueta, paquete: c.monto, portal: leido[c.id], motivo: "ilegible" }); continue; }
-    if (Math.abs(v - c.monto) > tolerancia) dif.push({ casilla: c.id, etiqueta: c.etiqueta, paquete: c.monto, portal: r2(v), diferencia: r2(v - c.monto) });
+    const docs = (c.rastro || []).reduce((t, r) => t + (Number(r.documentos) || 0), 0);
+    const tol = c.base != null && c.tasa ? Math.max(tolerancia, docs) : tolerancia;
+    if (Math.abs(v - c.monto) > tol) dif.push({ casilla: c.id, etiqueta: c.etiqueta, paquete: c.monto, portal: r2(v), diferencia: r2(v - c.monto) });
   }
   return dif;
 }

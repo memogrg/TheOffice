@@ -31,6 +31,12 @@ sitio de Hacienda.
 4. Una persona aprueba en la Oficina, con su nombre.
 5. La persona toca Presentar en el portal; el plugin registra el número.
 
+Primera sesión real contra el portal: 30 nov 2026, en modo consulta (sin escribir). `skills/declarar-iva/references/casillas-150.md`
+tiene el formulario 150 de TRIBU-CR tal como es (cinco secciones, acordeones por tarifa, nombres exactos de los campos) y
+lo que se aprendió: el portal recalcula el IVA desde la base, no hay tarifas transitorias ni campo de saldo anterior, y
+sin ventas manda el IVA soportado a gasto salvo que se marque «requiero usar créditos». Las bases y el IVA de una compañía
+cuadraron con Odoo al colón (la Oficina suma en colones, también las facturas en dólares).
+
 ## Descargar e instalar (quien declara, una sola vez)
 
 1. **Claude in Chrome**: en Chrome, instale la extensión desde claude.ai/chrome y entre con su cuenta de Claude. Al

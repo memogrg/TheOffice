@@ -8,7 +8,7 @@ description: >
   the user's own browser session, reads every field back, and reports to the Oficina. It never
   clicks Presentar or Pagar.
 metadata:
-  version: "0.1.0"
+  version: "0.3.0"
 ---
 
 # Declarar IVA (formulario 150) en TRIBU-CR
@@ -35,17 +35,22 @@ clics de la persona.
 1. Llamar `estado_oficina` para comprobar que la Oficina responde y ver el periodo.
 2. Llamar `declaraciones_pendientes` (periodo que pida la persona, o el que dé la Oficina). Mostrar
    a la persona la lista: compañía, a pagar o a favor, semáforo. Confirmar con qué compañías seguir.
-3. Pedirle a la persona que entre a la Oficina Virtual de TRIBU-CR en Chrome con su usuario (Claude
-   in Chrome trabaja en esa sesión). Comprobar con una captura que está dentro y que aparece como
-   tercero autorizado.
+3. Pedirle a la persona que entre a la Oficina Virtual de TRIBU-CR (`https://ovitribucr.hacienda.go.cr`)
+   en Chrome con su usuario, **en la pestaña del grupo de Claude**: el portal guarda la sesión por
+   pestaña, así que una sesión abierta en otra pestaña no sirve (o que arrastre su pestaña al grupo).
+   Comprobar con una captura que está dentro (arriba a la derecha dice «Hola, <nombre>») y que
+   aparece como tercero autorizado de la compañía.
 
 ## Por cada declaración
 
 1. Llamar `declaracion` con el id: ahí están las casillas (id, etiqueta, monto), el juez y los
    ajustes. Leer `references/casillas-150.md` para saber a qué campo del portal va cada casilla.
-2. En el portal, ir a Declaraciones → nueva declaración → formulario 150 (IVA) → elegir la
-   compañía (por cédula, no por nombre parecido) y el periodo. Si el portal ya trae un borrador o una
-   declaración presentada para ese periodo, no crear otra: avisar y reportar.
+2. En el portal, ir a Declaraciones → pestaña **Pendientes** → la fila «150 - Impuesto al valor
+   agregado» del periodo (AAAAMM) → **Realizar**. Elegir la compañía por cédula, no por nombre
+   parecido. Si el periodo no está en Pendientes (ya está en **Realizadas**), no crear otra ni tocar
+   **Rectificar** (el botón de cada fila de Realizadas abre «¿Está seguro de que quiere rectificar…?»:
+   Cancelar): avisar y reportar. El formulario tiene cinco secciones que se recorren con «Siguiente»
+   y acordeones por tarifa que hay que abrir; está en `references/casillas-150.md`.
 3. Si el portal muestra valores **prellenados** (los que Hacienda arma desde las facturas
    electrónicas), anotarlos por casilla ANTES de escribir nada: van en `prellenado`.
 4. Escribir el monto de cada casilla del paquete en su campo, en colones enteros, sin puntos ni

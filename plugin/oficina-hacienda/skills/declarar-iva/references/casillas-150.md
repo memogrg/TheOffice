@@ -1,38 +1,100 @@
-# Casillas del paquete 150 → campos del portal
+# Casillas del paquete 150 → campos del portal TRIBU-CR
 
-Las casillas son de la Oficina. El formulario 150 de TRIBU-CR se declara **por tarifa** (13 %, 4 %,
-2 %, 1 %, 0,5 %, 0 % con derecho, exentas, 0 % sin derecho), con un resumen del crédito fiscal y el
-impuesto determinado. **Esta tabla se ajusta en la primera declaración real con el contador**: el
-nombre exacto de cada campo del portal se anota en la columna «Campo del portal» y se deja aquí.
+Levantado el 30 nov 2026 de una declaración 150 ya presentada, en modo **Consultar declaración**
+(`ovitribucr.hacienda.go.cr` → Declaraciones → Realizadas → fila → Consultar declaración). El
+formulario tiene **cinco secciones** que se recorren con «Siguiente», y dentro de cada una
+acordeones por tarifa (hay que abrirlos para ver los campos). Los `#N` son los `id` de los inputs
+(`Elemento-N`) que tenía el formulario ese día: sirven para localizarlos, pero el nombre de la
+etiqueta manda si cambian.
 
-| Casilla | Qué es | Campo del portal (ajustar) |
-| --- | --- | --- |
-| `v13` | Ventas gravadas, tarifa general 13 % (base) | Ventas → Tarifa general 13 % → Monto |
-| `v4`, `v2`, `v1`, `v05` | Ventas, tarifas reducidas 4 %, 2 %, 1 %, 0,5 % (base) | Ventas → Tarifa reducida … |
-| `vt4`, `vt8` | Ventas, tarifas transitorias 4 % y 8 % | Ventas → Transitorio … |
-| `v0cd` | Ventas al 0 % con derecho a crédito (art. 32, exportaciones) | Ventas → Tarifa 0 % con derecho |
-| `vex` | Ventas exentas | Ventas → Exentas |
-| `v0sd` | Ventas al 0 % sin derecho a crédito | Ventas → 0 % sin derecho |
-| `vexo` | Ventas autorizadas sin impuesto: clientes exonerados (zona franca, art. 8). Es la base que llevaba IVA pero no se cobró | Ventas → Autorizadas sin impuesto / Exoneradas (confirmar con el contador en la primera declaración) |
-| `dexo` | IVA no cobrado por esas exoneraciones. **Informativo**: no se escribe en el portal | (no se escribe; sirve para explicar por qué el débito es menor) |
-| `vtot` | Total de ventas | (lo calcula el portal: solo releer) |
-| `d13`, `d4`, … | IVA cobrado por tarifa | (lo calcula el portal desde la base: releer y comparar) |
-| `dtot` | Débito fiscal total | (releer) |
-| `c13`, `c4`, … | Compras por tarifa (base) | Compras → Tarifa … → Monto |
-| `s13`, `s4`, … | IVA pagado por tarifa (acreditable) | Compras → Tarifa … → Impuesto (si el portal lo pide) |
-| `cexo` | Compras autorizadas sin impuesto: la compañía compró con su propia exoneración | Compras → Autorizadas sin impuesto (confirmar) |
-| `sna` | IVA no acreditable | Crédito fiscal → IVA no acreditable (si existe el campo) |
-| `prop` | Proporción de crédito aplicable (%) | Crédito fiscal → Proporcionalidad |
-| `cf` | Crédito fiscal del periodo | (releer) |
-| `saf` | Saldo a favor del periodo anterior | Determinación → Saldo a favor anterior |
-| `det` | Impuesto determinado | (releer) |
-| `pagar` / `favor` | Impuesto a pagar / saldo a favor | (releer; es lo que se compara con la Oficina) |
+Lo que el portal **calcula solo** no se escribe: se relee y se incluye en `campos`.
+
+## 1. Ventas generales
+
+Por tarifa, un acordeón «Tarifa X%» con dos campos: **Total ventas a X%** (se escribe) y **Monto
+de impuesto a X%** (lo calcula el portal). Tarifas que existen: 0,5 % (#600/#601), 1 % (#5/#6),
+2 % (#8/#9), 3 % (#11/#12), 4 % (#774/#775), 4 % servicios aéreos internacionales (#14/#15) y
+13 % (#17/#18). **No hay tarifas transitorias** (4 %, 8 %) ni «0 % con derecho» como tarifa.
+
+| Casilla | Campo del portal |
+| --- | --- |
+| `v13` | Tarifa 13% → Total ventas a 13% (#17) |
+| `v4` | Tarifa 4% → Total ventas a 4% (#774). Los servicios aéreos internacionales van en su propio acordeón (#14) |
+| `v2`, `v1`, `v05` | Tarifa 2% (#8), 1% (#5), 0.5% (#600) → Total ventas a X% |
+| `vt4`, `vt8` | Ya no existen en el formulario. Si el paquete trae monto aquí, **detenerse y avisar** |
+| `v0cd` | Otras ventas sin IVA con derecho a crédito pleno → **Total ventas exentas con derecho a crédito pleno** (#21) (exportaciones y demás del art. 32; confirmar con el contador la primera vez) |
+| `vexo` | Otras ventas sin IVA con derecho a crédito pleno → **Total ventas exoneradas con derecho a crédito pleno** (#22) |
+| (sin casilla) | Total ventas no sujetas con derecho a crédito pleno (#23): no se escribe |
+| `vex` | Otras ventas sin IVA sin derecho a crédito → **Total ventas exentas sin derecho a crédito** (#24) |
+| `v0sd` | Otras ventas sin IVA sin derecho a crédito → por confirmar: **exentas sin derecho** (#24, sumado a `vex`) o **no sujetas sin derecho** (#26). Hasta confirmarlo, sumar a #24 y anotarlo en `notas` |
+| (sin casilla) | Total ventas exoneradas sin derecho a crédito (#25), bienes de capital exentas (#924, informativa): no se escriben |
+| `d13`, `d4`, … | Monto de impuesto a X%: lo calcula el portal. Releer |
+| `vtot` | Total ventas generales (calculado). Releer. También «Total ventas generales gravadas» y «Monto del impuesto ventas generales» |
+| `dexo` | Informativo: no se escribe |
+
+## 2. Pago diferido del impuesto por ventas a crédito
+
+Casilla **«No lo utilizaré»** (#190) marcada. La Oficina no usa esta modalidad: dejar «No lo
+utilizaré» y no escribir nada más (los campos #192–#196 quedan en cero).
+
+## 3. Compras totales
+
+Por tarifa, **Total importe compras a X%** (se escribe) e **Impuesto soportado a X%** (calculado):
+0,5 % (#613/#621), 1 % (#614/#622), 2 % (#618/#623), 3 % (#615/#624), 4 % (#616/#625),
+13 % (#620/#626). Luego el bloque **Compras sin IVA soportado o no acreditable** (total calculado,
+`input-823`) con seis campos.
+
+| Casilla | Campo del portal |
+| --- | --- |
+| `c13`, `c4`, `c2`, `c1`, `c05` | Total importe compras a X% |
+| `s13`, `s4`, … | Impuesto soportado a X%: lo calcula el portal (base × tasa). Releer; se admite ₡1 por documento de diferencia contra Odoo, que redondea línea por línea |
+| `cex` y `c0cd` | **Bienes y servicios exentos** (#637), sumados. Confirmar con el contador si el «Transitorio 0 %» de Odoo debe ir aquí |
+| `cexo` | **Compras autorizadas sin impuesto** (#639) |
+| (sin casilla) | Bienes y servicios adquiridos a otros regímenes (#636), no sujetos (#638), según artículo 19 de la LIVA (#640), bajo el sistema especial (#641): no se escriben salvo que el paquete lo diga en `especiales` |
+| `ctot` | Total de compras: releer |
+
+## 4. Crédito fiscal
+
+Por tarifa, el portal repite Total importe compras e Impuesto soportado (calculados) y pide
+**Tarifa de IVA aplicada** (#59 0,5 %, #54 1 %, #62 2 %, #68 3 %, #77 4 %, #83 13 %): es el
+**porcentaje del IVA soportado que se toma como crédito**. Con él calcula **Crédito fiscal por
+compras al X%** y **Importe de gasto para utilidades por compras al X%**, y abajo **Suma crédito y
+gasto** (#937).
+
+| Casilla | Campo del portal |
+| --- | --- |
+| `prop` | Tarifa de IVA aplicada, en **cada** tarifa con compras (el mismo porcentaje en todas; 100 si no hay prorrata) |
+| `sna` | No tiene campo propio: el IVA no acreditable baja la «Tarifa de IVA aplicada». Si `sna` > 0, detenerse y consultar |
+| `cf` | Suma de «Crédito fiscal por compras al X%»: releer |
+
+**Ojo**: en un periodo **sin ventas**, el portal pone la tarifa aplicada en 0 y manda todo el IVA
+soportado a gasto para utilidades, salvo que en la sección 5 se marque «requiero usar créditos».
+
+## 5. Cálculo del impuesto
+
+| Campo del portal | Qué es |
+| --- | --- |
+| Aunque no declaro ventas, requiero usar créditos en esta declaración por las ventas a declarar en próximos periodos (#933, Sí/No) | Solo aplica sin ventas. Lo decide el contador; la Oficina lo avisa (regla `sin-ventas`) |
+| Total crédito fiscal para el IVA (#934), Total gastos para utilidades (#935), Total crédito y gastos (#936) | Calculados. Releer |
+| Total monto del impuesto (#754) | = `dtot`. Releer |
+| Total crédito fiscal del periodo (#755) | = `cf`. Releer |
+| Ventas declaradas al 4% - validación (#923) | Calculado |
+| Débito por auto repercusión del impuesto (#760) | No se escribe salvo que el paquete lo traiga en `especiales` |
+| Devolución del IVA por servicios de salud privada pagados con tarjeta (#761) | No se escribe |
+| Impuesto determinado / Saldo a favor | = `det` / `favor`. Releer; es lo que se compara con la Oficina |
+
+**No hay campo de saldo a favor del periodo anterior** (`saf`) en el formulario: la compensación
+se maneja aparte (cuenta tributaria / pago). Si `saf` > 0, anotarlo en `notas` y no escribirlo.
 
 ## Reglas de llenado
 
-- Colones enteros. Sin puntos de miles, sin «₡», sin decimales.
+- Colones enteros. Sin puntos de miles, sin «₡», sin decimales. El portal muestra «56.881,00».
 - Un campo que el portal calcula solo no se escribe: se relee y se incluye en `campos`.
-- Si el portal pide algo que el paquete no trae (régimen especial, casinos, PYME), no inventar:
-  reportar en `notas` y dejar el borrador sin ese dato.
+- Si el portal pide algo que el paquete no trae (régimen especial, auto repercusión, salud privada),
+  no inventar: reportar en `notas` y dejar el borrador sin ese dato.
 - Si el portal muestra prellenado y es distinto, **no** sobreescribir sin reportarlo: anotar el
   prellenado, escribir el valor del paquete, y dejar que la Oficina muestre la diferencia.
+- En la lista de **Realizadas**, el botón de cada fila es **Rectificar** (abre un diálogo «¿Está
+  seguro de que quiere rectificar…?»): **nunca** pulsarlo; si aparece el diálogo, Cancelar. Para
+  ver una declaración presentada se hace clic en la fila (texto del periodo o número) y luego en
+  **Consultar declaración**.

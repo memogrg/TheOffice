@@ -306,7 +306,7 @@ test("El servidor MCP del plugin habla con la Oficina: lista pendientes, registr
     assert.equal(db.auditoria(5).find(a => a.accion === "cargar").quien, "plugin (prueba)");
     // La Oficina sabe que el plugin se conectó (chip verde en la pestaña Hacienda) y ofrece su descarga empaquetada
     const estado = await (await fetch(`${url}/api/estado`, { headers: { Authorization: "Bearer secreto" } })).json();
-    assert.equal(estado.plugin.visto.quien, "plugin (prueba)"); assert.match(estado.plugin.visto.version, /^oficina-hacienda\/0\.2\.\d+$/); assert.equal(estado.plugin.version, JSON.parse(readFileSync(join(RAIZ, "plugin", "oficina-hacienda", ".claude-plugin", "plugin.json"), "utf8")).version);
+    assert.equal(estado.plugin.visto.quien, "plugin (prueba)"); assert.match(estado.plugin.visto.version, /^oficina-hacienda\/\d+\.\d+\.\d+$/); assert.equal(estado.plugin.version, JSON.parse(readFileSync(join(RAIZ, "plugin", "oficina-hacienda", ".claude-plugin", "plugin.json"), "utf8")).version);
     const descarga = await fetch(`${url}${estado.plugin.descarga}`, { headers: { Authorization: "Bearer secreto" } });
     assert.equal(descarga.status, 200); assert.equal(descarga.headers.get("content-type"), "application/zip"); assert.match(descarga.headers.get("content-disposition"), /oficina-hacienda\.plugin/);
     const { leerZip } = await import("../src/lib/archivos.js");
