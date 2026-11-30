@@ -342,3 +342,19 @@ test("Las lecturas del Director piden a Odoo solo las compañías que el usuario
   const ajena = await director.ejecutarHerramienta("agrupar_odoo", { modelo: "account.move", dominio: [], agrupar: ["company_id"], compania: 82 }, "victor");
   assert.match(ajena.error, /no tiene acceso a la compañía 82/);
 });
+
+test("Montos de account.move: si el Director pide amount_total, la herramienta agrega los *_signed (colones) y la moneda, y lo avisa", async () => {
+  const { director, raiz } = armar({ CLAUDE_API_KEY: "x" });
+  const inst = JSON.parse(readFileSync(join(raiz, "test", "simulado", "instancia.json"), "utf8"));
+  inst["account.move"].push({ id: 9901, company_id: [144, "Ceiba"], move_type: "out_invoice", state: "posted", invoice_date: "2026-02-10", currency_id: [2, "USD"], amount_total: 1000, amount_untaxed: 885, amount_total_signed: 510000, amount_untaxed_signed: 451350 });
+  writeFileSync(join(raiz, "test", "simulado", "instancia.json"), JSON.stringify(inst));
+  const r = await director.ejecutarHerramienta("leer_odoo", { modelo: "account.move", dominio: [["id", "=", 9901]], campos: ["name", "amount_total"], compania: 144 }, "victor");
+  assert.match(r.nota, /moneda de cada documento/);
+  assert.equal(r.filas[0].amount_total, 1000); assert.equal(r.filas[0].amount_total_signed, 510000); assert.deepEqual(r.filas[0].currency_id, [2, "USD"]);
+  const g = await director.ejecutarHerramienta("agrupar_odoo", { modelo: "account.move", dominio: [["id", "=", 9901]], campos: ["amount_total:sum"], agrupar: ["company_id"], compania: 144 }, "victor");
+  assert.match(g.nota, /\*_signed/);
+  assert.equal(g.grupos[0].amount_total_signed, 510000);
+  const sinMontos = await director.ejecutarHerramienta("leer_odoo", { modelo: "account.move", dominio: [["id", "=", 9901]], campos: ["name"], compania: 144 }, "victor");
+  assert.ok(Array.isArray(sinMontos), "sin campos de monto, la respuesta no cambia");
+  assert.match(director.sistema(), /Nunca presentés una cifra en dólares como colones/);
+});

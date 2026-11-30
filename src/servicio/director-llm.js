@@ -28,6 +28,24 @@ import { Clasificador, resolverEnPlan } from "../clasificador.js";
 
 const API = "https://api.anthropic.com/v1/messages";
 
+// Montos en account.move: los amount_* vienen en la moneda del documento (hay facturas en dólares);
+// los *_signed están en la moneda de la compañía. Si el Director pide los primeros, se le agregan los
+// segundos y la moneda, con una nota, para que no sume dólares como colones.
+const MONTOS = ["amount_total", "amount_untaxed", "amount_tax", "amount_residual"];
+function conMoneda(modelo, campos, { agregados = false } = {}) {
+  if (modelo !== "account.move") return { lista: campos, nota: null };
+  const lista = [...campos]; let tocado = false;
+  for (const c of campos) {
+    const [nombre, agg] = String(c).split(":");
+    if (!MONTOS.includes(nombre)) continue;
+    const firmado = agregados ? `${nombre}_signed:${agg || "sum"}` : `${nombre}_signed`;
+    if (!lista.includes(firmado)) lista.push(firmado);
+    tocado = true;
+  }
+  if (tocado && !agregados && !lista.includes("currency_id")) lista.push("currency_id");
+  return { lista, nota: tocado ? "amount_total/amount_untaxed/amount_tax vienen en la moneda de cada documento (puede ser USD) y no se suman entre sí; los *_signed agregados aquí están en colones (moneda de la compañía), con signo. Usá los *_signed para totales y decí la moneda." : null };
+}
+
 export class DirectorLLM {
   constructor({ db, corridas, cfg, raiz, raizProyecto = raiz, log = () => {}, fetchImpl = globalThis.fetch }) {
     this.db = db; this.corridas = corridas; this.cfg = cfg; this.raiz = raiz; this.raizProyecto = raizProyecto; this.log = log; this.fetch = fetchImpl;
@@ -204,15 +222,18 @@ export class DirectorLLM {
         const odoo = this.corridas.crearCliente({ meta: { escribe: false } });
         const { context, fuera } = await odoo.contextoPermitido(idsCompanias(this.raiz), args.compania);
         if (args.compania && fuera.includes(Number(args.compania))) return { error: `El usuario de servicio de Odoo no tiene acceso a la compañía ${args.compania}: hay que agregársela en Odoo (Ajustes → Usuarios → compañías permitidas).` };
-        const filas = await odoo.leer(args.modelo, "search_read", [args.dominio || [], args.campos || []],
+        const campos = conMoneda(args.modelo, args.campos || []);
+        const filas = await odoo.leer(args.modelo, "search_read", [args.dominio || [], campos.lista],
           { limit: Math.min(args.limite || 50, 200), ...(args.orden ? { order: args.orden } : {}), context });
-        return filas;
+        return campos.nota ? { nota: campos.nota, filas } : filas;
       }
       case "agrupar_odoo": {
         const odoo = this.corridas.crearCliente({ meta: { escribe: false } });
         const { context, fuera } = await odoo.contextoPermitido(idsCompanias(this.raiz), args.compania);
         if (args.compania && fuera.includes(Number(args.compania))) return { error: `El usuario de servicio de Odoo no tiene acceso a la compañía ${args.compania}: hay que agregársela en Odoo (Ajustes → Usuarios → compañías permitidas).` };
-        return odoo.leer(args.modelo, "read_group", [args.dominio || [], args.campos || ["id"], args.agrupar || []], { lazy: false, context });
+        const campos = conMoneda(args.modelo, args.campos || ["id"], { agregados: true });
+        const grupos = await odoo.leer(args.modelo, "read_group", [args.dominio || [], campos.lista, args.agrupar || []], { lazy: false, context });
+        return campos.nota ? { nota: campos.nota, grupos } : grupos;
       }
       default: return { error: `No existe la herramienta ${nombre}.` };
     }
@@ -375,6 +396,7 @@ Reglas:
 5. Criterio contable: el de la firma, no el tuyo. Abajo van sus reglas fijas (data/reglas-firma.md); lo que contradiga esas reglas no se propone aunque parezca razonable. Orden: regla propia del cliente → naturaleza del gasto (qué se compró y a quién) → historial → consulta al contador. Nunca propongas 7.01.01 ni 5.04.99/5.04.999 como destino: lo no identificado se reporta. Gasto que parece personal: consulta. Relaciones públicas frente a Gastos no justificados afecta la deducibilidad: la confirma el contador. Si preguntan en qué cuenta contable debería ir una factura o sus ítems, usá "revisar_factura" (una sola llamada trae líneas, cuenta actual, sugerencia del catálogo y plan): no reconstruyas eso con leer_odoo. Si leés account.account con leer_odoo, pasá compania: sin ella el code viene vacío y NO significa que la cuenta no tenga código.
 6. Estados del buzón: done registrada; isticket tiquete (no deducible, se reclama al establecimiento); rejected rechazada (se reclama); duplicate, error, process, vatiderror (se revisan adentro). La clave de Hacienda son 50 dígitos; tipo de documento en posiciones 30-31 (04 = tiquete); cédula del emisor en 10-21.${congelada}
 7. Tenés memoria: la conversación en curso te llega completa y abajo va lo que esta persona habló con vos en otras conversaciones de los últimos ${this.retencionDias} días. Si se refiere a algo de antes («la factura que vimos ayer», «lo de Ceiba»), usalo. Las cifras de antes pueden estar viejas: si pide un dato actual, volvé a consultar la herramienta.
+9. Monedas: muchas facturas están en dólares. En account.move, amount_total / amount_untaxed / amount_tax / amount_residual vienen en la moneda del documento y NO se pueden sumar entre compañías ni entre facturas de monedas distintas; para montos en colones usá siempre los campos *_signed (amount_total_signed, amount_untaxed_signed, amount_tax_signed, amount_residual_signed: moneda de la compañía, con signo, las notas de crédito en negativo) o balance en account.move.line. Si leés amount_total, la herramienta te agrega los *_signed y currency_id: respondé con el *_signed y decí la moneda. Nunca presentés una cifra en dólares como colones.
 8. Si "estado" trae salud distinta de ok, eso va primero en tu respuesta y con el error tal cual: Odoo rechaza la conexión o la corrida falla por X desde Y; hay que avisar a quien administra la Oficina. Nunca digas que no hay corridas cuando lo que hay son corridas fallidas.${reglasFirma ? `\n\nReglas fijas de la firma:\n${reglasFirma}` : ""}${memoria ? `\n\nConversaciones anteriores con esta persona:\n${memoria}` : ""}`;
   }
 

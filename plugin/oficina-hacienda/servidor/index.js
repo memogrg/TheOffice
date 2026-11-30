@@ -15,7 +15,7 @@ import { readFileSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-const VERSION = "0.4.0";
+const VERSION = "0.4.1";
 const RUTA_CONFIG = join(homedir(), "oficina-hacienda.json");
 function leerConfig() {
   try { return existsSync(RUTA_CONFIG) ? JSON.parse(readFileSync(RUTA_CONFIG, "utf8")) : {}; } catch { return {}; }
@@ -64,7 +64,7 @@ const HERRAMIENTAS = [
 function recortar(r, { compania = null, maximo = 20 } = {}) {
   const out = {};
   for (const [k, v] of Object.entries(r)) {
-    if (!Array.isArray(v)) { out[k] = v; continue; }
+    if (!Array.isArray(v) || !v.some(x => x && typeof x === "object")) { out[k] = v; continue; }   // solo listas de objetos
     let lista = v;
     if (compania && lista.some(x => x && typeof x === "object" && "companiaId" in x)) lista = lista.filter(x => Number(x.companiaId) === Number(compania));
     out[k] = lista.slice(0, maximo);
