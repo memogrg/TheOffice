@@ -365,9 +365,14 @@ export function crearApi(opciones) {
   });
   // lo que el plugin puede cargar en el portal: pendiente, sin rojo y con cifras al día
   ruta("GET", "/api/hacienda/pendientes", (q, p, c, quien, ctx) => {
-    const lista = ctx.db.declaraciones({ periodo: q.periodo || null, impuesto: q.impuesto || "150", estado: "pendientes" }).filter(hacienda.cargable);
+    const lista = ctx.db.declaraciones({ periodo: q.periodo || null, impuesto: q.impuesto || "150", estado: "pendientes", companiaId: q.compania ? Number(q.compania) : null }).filter(hacienda.cargable);
     return { declaraciones: lista.map(d => ({ ...hacienda.resumen(d), casillas: d.paquete.casillas.map(({ rastro, ...x }) => x) })) };
   });
+  // La ficha de IVA de cada cliente y el libro de saldos; y el carril alterno (resumen subido) para los que no salen de Odoo
+  ruta("GET", "/api/hacienda/fichas", (q, p, c, quien, ctx) => hacienda.fichasConFactor({ db: ctx.db, companias: companiasDe(ctx) }));
+  ruta("GET", "/api/hacienda/fichas/:compania", (q, p, c, quien, ctx) => ctx.db.fichaIva(Number(p.compania)) || error(404, "Sin ficha para esa compañía."));
+  ruta("POST", "/api/hacienda/fichas/:compania", (q, p, cuerpo, quien, ctx) => { const r = hacienda.guardarFicha({ db: ctx.db, companiaId: Number(p.compania), datos: cuerpo, quien, companias: companiasDe(ctx) }); return r.error ? error(400, r.error) : r; });
+  ruta("POST", "/api/hacienda/importar", (q, p, cuerpo, quien, ctx) => { const r = hacienda.importarResumen({ db: ctx.db, texto: cuerpo.texto, periodo: cuerpo.periodo || null, quien, companias: companiasDe(ctx), probar: cuerpo.probar === true }); return r.error ? error(400, r.error) : r; });
   ruta("GET", "/api/hacienda/:id", (q, p, c, quien, ctx) => { const d = ctx.db.declaracion(Number(p.id)); return d ? { ...hacienda.resumen(d), paquete: d.paquete, juez: d.juez, ajustes: d.ajustes, cargaDetalle: d.carga, paqueteNuevo: d.paquete_nuevo ? { totales: d.paquete_nuevo.totales } : null } : error(404, "No existe esa declaración."); });
   ruta("POST", "/api/hacienda/:id/ajustar", (q, p, cuerpo, quien, ctx) => { const r = hacienda.ajustar({ db: ctx.db, id: Number(p.id), ajustes: cuerpo, quien }); return r.error ? error(400, r.error) : { ok: true, totales: r.paquete?.totales, semaforo: r.juez?.semaforo }; });
   ruta("POST", "/api/hacienda/:id/juez", async (q, p, cuerpo, quien, ctx) => { const r = await hacienda.juezIA({ db: ctx.db, cfg: ctx.cfg, id: Number(p.id), quien }); return r.error ? error(400, r.error) : r; });
@@ -381,10 +386,7 @@ export function crearApi(opciones) {
     return ctx.db.decidirDeclaracion(d.id, "aprobada", quien, cuerpo.nota || null) ? { ok: true, mensaje: "Aprobada. Presentar en TRIBU-CR sigue siendo un clic de una persona; después registre el número." } : error(409, `La declaración está ${d.estado}.`);
   });
   ruta("POST", "/api/hacienda/:id/rechazar", (q, p, cuerpo, quien, ctx) => { if (!String(cuerpo.motivo || "").trim()) return error(400, "Diga por qué."); return { ok: ctx.db.decidirDeclaracion(Number(p.id), "rechazada", quien, cuerpo.motivo) }; });
-  ruta("POST", "/api/hacienda/:id/presentada", (q, p, cuerpo, quien, ctx) => {
-    if (!String(cuerpo.numero || "").trim()) return error(400, "Falta el número de la declaración que dio el portal.");
-    return ctx.db.presentarDeclaracion(Number(p.id), { numero: String(cuerpo.numero).slice(0, 60), fecha: cuerpo.fecha || null }, quien) ? { ok: true } : error(409, "Solo se registra como presentada una declaración aprobada.");
-  });
+  ruta("POST", "/api/hacienda/:id/presentada", (q, p, cuerpo, quien, ctx) => { const r = hacienda.registrarPresentacion({ db: ctx.db, id: Number(p.id), cuerpo, quien }); return r.error ? error(r.codigo || 400, r.error) : r; });
   ruta("POST", "/api/hacienda/:id/actualizar", (q, p, cuerpo, quien, ctx) => ({ ok: ctx.db.tomarPaqueteNuevo(Number(p.id), quien) }));
   ruta("POST", "/api/hacienda/notificar", (q, p, cuerpo, quien, ctx) => {
     const para = String(cuerpo.para || ctx.cfg.HACIENDA_NOTIFICAR || "").trim();

@@ -7,7 +7,7 @@
 // nada: presentar es de una persona (con el plugin que llena el portal, si se quiere).
 import { idDe, nombreDe, r2, rangoMes, ultimaFechaPorCompania, mesAEvaluar, leerCuentas } from "../lib/contable.js";
 import { sumarMeses } from "../lib/meses.js";
-import { clasificarImpuesto, paquete150, paquete102, paquete270, juezDeReglas, claveDeclaracion } from "../lib/hacienda.js";
+import { clasificarImpuesto, paquete150, paquete102, paquete270, juezDeReglas, claveDeclaracion, distribucionDeVentas, tipoDeFactor, tarifaAplicada, fichaParaPaquete } from "../lib/hacienda.js";
 
 export const meta = {
   id: "hacienda", nombre: "HACIENDA", puesto: "Prepara las declaraciones",
@@ -82,6 +82,36 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
     const uso = VENTA.includes(g.move_type) ? "sale" : "purchase", signo = uso === "sale" ? -1 : 1;
     ag(idDe(g.company_id), idDe(g.tax_line_id), uso).impuesto += signo * (Number(g.balance) || 0);
   }
+  // Ventas del año anterior por compañía: con ellas el portal reparte el crédito (proporción provisional
+  // desde enero 2026). Y en diciembre, las del año que cierra: el factor del año siguiente, para
+  // revisarlo antes de que el portal lo aplique.
+  const anioAnterior = String(Number(anio) - 1);
+  const ciasMov = [...new Set([...agregados.values()].map(a => a.companiaId))];
+  const ventasDe = async (desde, hasta) => {
+    const por = new Map();
+    if (!ciasMov.length) return por;
+    let lineas;
+    const dom = [["parent_state", "=", "posted"], ["date", ">=", desde], ["date", "<", hasta], ["move_type", "in", VENTA], ["tax_ids", "!=", false], ["company_id", "in", ciasMov]];
+    try { lineas = await odoo.leerTodo("account.move.line", dom, ["company_id", "move_type", "tax_ids", "balance", "total_exonerate_cc"]); }
+    catch { lineas = await odoo.leerTodo("account.move.line", dom, ["company_id", "move_type", "tax_ids", "balance"]); }
+    for (const l of lineas) {
+      const cia = idDe(l.company_id), exoImp = Number(l.total_exonerate_cc) || 0;
+      const m = por.get(cia) || new Map();
+      for (const impId of l.tax_ids || []) {
+        const t = impuestos.get(impId); if (!t?.clase || t.clase.excluido) continue;
+        const a = m.get(impId) || { impuestoId: impId, nombre: t.nombre, tarifa: t.clase.tarifa, tasa: t.clase.tasa, derecho: t.clase.derecho, uso: "sale", base: 0, exoBase: 0 };
+        a.base += -(Number(l.balance) || 0);
+        if (exoImp && t.clase.tasa > 0) a.exoBase += exoImp / (t.clase.tasa / 100);
+        m.set(impId, a);
+      }
+      por.set(cia, m);
+    }
+    return por;
+  };
+  const ventasAnioAnterior = await ventasDe(`${anioAnterior}-01-01`, `${anio}-01-01`);
+  const ventasAnioActual = mes.endsWith("-12") ? await ventasDe(`${anio}-01-01`, `${Number(anio) + 1}-01-01`) : null;
+  log(`Ventas del año anterior (${anioAnterior}) leídas para ${ventasAnioAnterior.size} compañías${ventasAnioActual ? `; diciembre: también las de ${anio} para el factor de ${Number(anio) + 1}` : ""}`);
+
   // mes anterior, solo totales de IVA por compañía (para la regla de variación)
   const anterior = new Map();
   for (const g of await odoo.leerTodo("account.move.line", [["parent_state", "=", "posted"], ["date", ">=", dA], ["date", "<", hA], ["move_type", ...tipoDoc], ["tax_line_id", "!=", false]], ["company_id", "move_type", "balance"])) {
@@ -136,14 +166,26 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
       if (!a.clase) { if (Math.abs(a.base) + Math.abs(a.impuesto) > 0.005) desconocidos.push(a.nombre); continue; }
       if (a.clase.exentoComo01 && a.uso === "sale" && Math.abs(a.base) > 0.005) exentasComo01.push(a.nombre);
       if (a.clase.especial && Math.abs(a.base) + Math.abs(a.impuesto) > 0.005) especiales.push(`${a.nombre} (${a.clase.especial})`);
-      lista.push({ impuestoId: a.impuestoId, nombre: a.nombre, tarifa: a.clase.tarifa, tasa: a.clase.tasa, derecho: a.clase.derecho, noAcreditable: a.clase.noAcreditable, uso: a.uso, base: r2(a.base), impuesto: r2(a.impuesto), documentos: a.docs.size,
+      lista.push({ impuestoId: a.impuestoId, nombre: a.nombre, tarifa: a.clase.tarifa, tasa: a.clase.tasa, derecho: a.clase.derecho, noAcreditable: a.clase.noAcreditable, autorepercusion: Boolean(a.clase.autorepercusion), uso: a.uso, base: r2(a.base), impuesto: r2(a.impuesto), documentos: a.docs.size,
         exoBase: r2(a.exoBase), exoImpuesto: r2(a.exoImpuesto), documentosExonerados: a.docsExo.size });
     }
     if (desconocidos.length) sinClasificar.set(cia, desconocidos);
     const aj = ajustesDe(cia, "150", mes);
     const previa = db && db.declaracionAnterior ? db.declaracionAnterior(cia, "150", mes) : null;
+    const ficha = fichaParaPaquete(db && db.fichaIva ? db.fichaIva(cia) : null);
+    const vsi = ficha?.ventasSinIva || {};
+    const distAnt = ventasAnioAnterior.has(cia) ? distribucionDeVentas([...ventasAnioAnterior.get(cia).values()], anioAnterior, vsi) : null;
+    let factorSiguiente = null;
+    if (ventasAnioActual) {
+      const d = ventasAnioActual.has(cia) ? distribucionDeVentas([...ventasAnioActual.get(cia).values()], anio, vsi) : null;
+      if (d && d.total) factorSiguiente = { anio: String(Number(anio) + 1), conVentasDe: anio, tipo: tipoDeFactor(d), tarifa13: tarifaAplicada(13, d), factor: r2(tarifaAplicada(13, d) / 13 * 100), distribucion: d };
+    }
+    // el saldo a favor vigente: el que diga la ficha (libro de saldos), si no el de la declaración anterior en la Oficina
+    const saldoFicha = ficha && ficha.saldoConfirmadoEn && (!previa || ficha.saldoConfirmadoEn >= previa.periodo) ? ficha.saldoFavor : null;
     const p150 = paquete150({ compania: nombre, companiaId: cia, periodo: mes, agregados: lista, extra: {
-      proporcion: aj.proporcion ?? null, saldoAFavorAnterior: aj.saldoAnterior ?? previa?.favor ?? 0, fuenteSaldoAnterior: aj.saldoAnterior != null ? "indicado a mano" : previa ? `declaración ${previa.periodo} en la Oficina` : null,
+      proporcion: aj.proporcion ?? null, ficha, distribucion: distAnt, factorSiguiente,
+      saldoAFavorAnterior: aj.saldoAnterior ?? saldoFicha ?? previa?.favor ?? 0,
+      fuenteSaldoAnterior: aj.saldoAnterior != null ? "indicado a mano" : saldoFicha != null ? `ficha del cliente: ${ficha.saldoFuente || "libro de saldos"} (confirmado a ${ficha.saldoConfirmadoEn})` : previa ? `declaración ${previa.periodo} en la Oficina (sin confirmar contra la Cuenta Tributaria)` : null,
       anterior: anterior.get(cia) || null, borradores: borradores.get(cia) || 0, notasSinLigar: notas.get(cia) || 0, rechazadosHacienda: rechazados.get(cia) || 0, comprasSinAceptar: sinAceptar.get(cia) || 0,
       sinClasificar: desconocidos, exentasComo01, especiales, campoEstadoHacienda: campoMH, estadosSinAceptar: [...estadosVistos].join(", "),
       exoneraciones: [...(exoUsadas.get(cia) || [])], exoneracionesVencidas: [...(vencidas.get(cia) || [])] } });

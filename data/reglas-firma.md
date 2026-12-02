@@ -33,6 +33,13 @@ Cuando pregunten por los controles de cierre, esta es la lista de la firma. Dec�
 ## Activos fijos
 - Vidas útiles estándar de la firma: muebles 10 años, equipo de cómputo 5, vehículos 10, inmuebles 50, equipo de estación de servicio 10. Las revaluaciones toman la vida del activo asociado.
 
+## Declaración de IVA (formulario 150 en TRIBU-CR)
+- En el portal se digitan **compras brutas** por tarifa; la proporción la aplica el portal con las ventas del año anterior. Nunca se digita un crédito ya rebajado. El factor del cliente (prorrata, o tarifa reducida como 2/13 cuando vende solo al 2 %) sirve para **controlar** lo que el portal calcule, no para aplicarlo dos veces.
+- El **saldo a favor** de meses anteriores no se digita: la Cuenta Tributaria lo aplica al presentar. La Oficina lo lleva en la ficha del cliente (libro de saldos) y, tras presentar, se anota el que muestre la Cuenta Tributaria.
+- El Elemento-934 («Total crédito fiscal para el IVA») es el crédito generado por las compras del periodo; lo calcula el portal y debe coincidir con el esperado (tolerancia ₡5).
+- Una declaración en cero se presenta igual. Las rectificativas las hace el contador a mano. Diciembre trae la liquidación anual de la proporcionalidad y la hace el contador.
+- Presentar y pagar son clics de una persona; el plugin nunca los da. Antes del día 10 se cargan los borradores; el pago, 2 o 3 días antes del 15.
+
 ## Plan de cuentas
 - El código lleva dos dígitos por segmento y la cuenta padre tiene que ser la correcta. Un cambio masivo al plan se valida contra eso antes de proponerlo.
 

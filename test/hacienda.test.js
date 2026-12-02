@@ -294,7 +294,7 @@ test("El servidor MCP del plugin habla con la Oficina: lista pendientes, registr
     assert.equal(ini.result.serverInfo.name, "oficina-hacienda");
     hijo.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
     const lista = await pedir(2, "tools/list", {});
-    assert.deepEqual(lista.result.tools.map(t => t.name), ["declaraciones_pendientes", "declaracion", "registrar_carga", "registrar_presentacion", "estado_oficina", "hallazgos", "cierre_de_mes", "companias", "reglas_firma", "preguntar_director"]);
+    assert.deepEqual(lista.result.tools.map(t => t.name), ["declaraciones_pendientes", "declaracion", "registrar_carga", "registrar_presentacion", "ficha_iva", "guardar_ficha_iva", "estado_oficina", "hallazgos", "cierre_de_mes", "companias", "reglas_firma", "preguntar_director"]);
     // v0.4: la Oficina en solo lectura desde el Claude de quien declara
     const est = JSON.parse((await pedir(20, "tools/call", { name: "estado_oficina", arguments: {} })).result.content[0].text);
     assert.ok(est.conexiones && est.conexiones.odoo && est.ultimasCorridas && est.ultimasCorridas.hacienda, JSON.stringify(est).slice(0, 300));
@@ -304,6 +304,12 @@ test("El servidor MCP del plugin habla con la Oficina: lista pendientes, registr
     assert.equal(cias.length, 1); assert.equal(cias[0].nombre, "Ceiba");
     const cm = JSON.parse((await pedir(23, "tools/call", { name: "cierre_de_mes", arguments: { compania: cias[0].id } })).result.content[0].text);
     assert.ok(cm.companias && cm.companias.length === 1 && cm.companias[0].items.length > 10, JSON.stringify(cm).slice(0, 200));
+    const gf = JSON.parse((await pedir(26, "tools/call", { name: "guardar_ficha_iva", arguments: { compania: 1, nombre_ovi: "CEIBA S.A.", factor: 90, factor_tipo: "prorrata", factor_anio: "2025", saldo_favor: 1000, saldo_confirmado_en: "2026-01" } })).result.content[0].text);
+    assert.equal(gf.ok, true); assert.equal(gf.ficha.nombre_ovi, "CEIBA S.A.");
+    const fi = JSON.parse((await pedir(27, "tools/call", { name: "ficha_iva", arguments: { compania: 1 } })).result.content[0].text);
+    assert.equal(fi.factor, 90); assert.equal(fi.saldo_favor, 1000);
+    const pend2 = JSON.parse((await pedir(28, "tools/call", { name: "declaraciones_pendientes", arguments: { compania: 1 } })).result.content[0].text);
+    assert.ok(pend2.declaraciones.every(x => x.companiaId === 1) && pend2.declaraciones.every(x => x.nombreOvi === "CEIBA S.A."), "filtra por compañía y trae el nombre del portal");
     const reglas = JSON.parse((await pedir(24, "tools/call", { name: "reglas_firma", arguments: {} })).result.content[0].text);
     assert.match(reglas.texto, /5\.04\.02\.04/); assert.equal(reglas.fuente, "repo");
     const dir = await pedir(25, "tools/call", { name: "preguntar_director", arguments: { mensaje: "¿cómo va?" } });
@@ -354,4 +360,113 @@ test("El servidor MCP toma la dirección de la Oficina del archivo oficina-hacie
     assert.equal(e.url, url); assert.equal(e.quien, "plugin (archivo)"); assert.match(e.configuracion.url, /oficina-hacienda\.json$/); assert.match(e.configuracion.token, /oficina-hacienda\.json$/);
     assert.equal(e.declaraciones, 3);
   } finally { hijo.kill(); api.close(); }
+});
+
+// --- Lo que aportó la propuesta de Victor (30 nov 2026): el crédito como lo calcula el portal, la ficha por cliente, el saldo como control y el carril alterno ---
+test("El crédito esperado se calcula como el portal: prorrata, tarifa reducida (2/13) y ventas con derecho pleno; la ficha lo sobreescribe", () => {
+  const compras13 = { impuestoId: 2, nombre: "13% c", tarifa: "13", tasa: 13, derecho: true, uso: "purchase", base: 1000000, impuesto: 130000, documentos: 3 };
+  // Aurora: vende solo al 2 %; el portal acredita 2 % de las compras al 13 % (factor 2/13 = 15,38 %)
+  const aurora = paquete150({ compania: "Aurora", companiaId: 11, periodo: "2026-09", agregados: [{ impuestoId: 9, nombre: "2% v", tarifa: "2", tasa: 2, derecho: true, uso: "sale", base: 5000000, impuesto: 100000, documentos: 10 }, compras13], extra: {} });
+  const ca = Object.fromEntries(aurora.casillas.map(x => [x.id, x]));
+  assert.equal(ca.cf.monto, 20000); assert.equal(ca.prop.monto, 15.38); assert.equal(ca.prop.tipo, "tarifa reducida"); assert.equal(ca.gu.monto, 110000, "lo que no se acredita es gasto para utilidades");
+  assert.equal(ca.det.monto, 80000, "débito 100 000 − crédito 20 000, como lo muestra el portal");
+  // prorrata con las ventas del año anterior (60 % al 13 %, 40 % exentas sin derecho) aunque este mes solo venda al 13 %
+  const dist = { anio: "2025", total: 10000000, partes: [{ tipo: "tarifa", tasa: 13, monto: 6000000, share: 0.6 }, { tipo: "sin", tasa: 0, monto: 4000000, share: 0.4 }] };
+  const pro = paquete150({ compania: "FTD", companiaId: 12, periodo: "2026-09", agregados: [{ impuestoId: 1, nombre: "13% v", tarifa: "13", tasa: 13, derecho: true, uso: "sale", base: 2000000, impuesto: 260000, documentos: 2 }, compras13], extra: { distribucion: dist } });
+  const cp = Object.fromEntries(pro.casillas.map(x => [x.id, x]));
+  assert.equal(cp.cf.monto, 78000, "1 000 000 × 13 % × 60 %"); assert.equal(cp.prop.monto, 60); assert.equal(cp.prop.tipo, "prorrata"); assert.match(cp.prop.fuente, /ventas de 2025/);
+  // exportador: ventas al 0 % con derecho pleno → crédito pleno
+  const exp = paquete150({ compania: "IDS", companiaId: 13, periodo: "2026-09", agregados: [{ impuestoId: 7, nombre: "0% exportación", tarifa: "0cd", tasa: 0, derecho: true, uso: "sale", base: 3000000, impuesto: 0, documentos: 4 }, compras13], extra: {} });
+  assert.equal(exp.totales.credito, 130000); assert.equal(exp.totales.proporcion, 100); assert.equal(exp.totales.tipoFactor, "pleno");
+  // la ficha dice que las exentas de este cliente SÍ dan derecho a crédito → deja de ser prorrata
+  const conFicha = paquete150({ compania: "X", companiaId: 14, periodo: "2026-09", agregados: [{ impuestoId: 1, nombre: "13% v", tarifa: "13", tasa: 13, derecho: true, uso: "sale", base: 600000, impuesto: 78000, documentos: 1 }, { impuestoId: 3, nombre: "exento", tarifa: "ex", tasa: 0, derecho: false, uso: "sale", base: 400000, impuesto: 0, documentos: 1 }, compras13],
+    extra: { ficha: { ventasSinIva: { ex: "con" } } } });
+  assert.equal(conFicha.totales.credito, 130000); assert.ok(conFicha.casillas.find(c => c.id === "vex").derecho === true && conFicha.casillas.find(c => c.id === "vex").segunFicha);
+  // factor fijado en la ficha (33,5 %, con año) manda sobre el cálculo
+  const fijo = paquete150({ compania: "FTD", companiaId: 12, periodo: "2026-09", agregados: [compras13], extra: { ficha: { factor: 33.5, factorTipo: "prorrata", factorAnio: "2025" } } });
+  assert.equal(fijo.totales.credito, 43550); assert.match(fijo.casillas.find(c => c.id === "prop").fuente, /ficha del cliente \(2025\)/);
+  assert.ok(!juezDeReglas(fijo).observaciones.some(o => o.regla === "prorrata"), "con factor de ficha no pide confirmar");
+  const sinAnio = paquete150({ compania: "FTD", companiaId: 12, periodo: "2026-09", agregados: [compras13], extra: { ficha: { factor: 33.5 } } });
+  assert.ok(juezDeReglas(sinAnio).observaciones.some(o => o.regla === "factor" && /sin el año/.test(o.texto)));
+  // sin ventas de ningún lado y con compras: el portal mandaría todo a gasto; se avisa
+  const sinVentas = paquete150({ compania: "Y", companiaId: 15, periodo: "2026-09", agregados: [compras13], extra: {} });
+  assert.ok(juezDeReglas(sinVentas).observaciones.some(o => o.regla === "sin-ventas"));
+  // ventas negativas (notas mayores que las ventas): alto
+  const neg = paquete150({ compania: "IDS", companiaId: 13, periodo: "2026-10", agregados: [{ impuestoId: 1, nombre: "13% v", tarifa: "13", tasa: 13, derecho: true, uso: "sale", base: -200000, impuesto: -26000, documentos: 3 }], extra: {} });
+  assert.ok(juezDeReglas(neg).observaciones.some(o => o.regla === "ventas-negativas"));
+});
+
+test("El saldo a favor es control, no casilla: det es el del portal, pagar/favor son lo esperado tras compensar, y comparar tolera ₡5 en lo que el portal calcula", () => {
+  const p = paquete150({ compania: "Ceiba", companiaId: 1, periodo: "2026-02", agregados: [
+    { impuestoId: 1, nombre: "13% v", tarifa: "13", tasa: 13, derecho: true, uso: "sale", base: 1000000, impuesto: 130000, documentos: 2 },
+    { impuestoId: 2, nombre: "13% c", tarifa: "13", tasa: 13, derecho: true, uso: "purchase", base: 400000, impuesto: 52000, documentos: 1 }
+  ], extra: { saldoAFavorAnterior: 100000, fuenteSaldoAnterior: "ficha del cliente" } });
+  const c = Object.fromEntries(p.casillas.map(x => [x.id, x]));
+  assert.equal(c.det.monto, 78000, "débito − crédito: lo que muestra el portal, sin el saldo");
+  assert.equal(c.saf.informativo, true); assert.equal(c.pagar.monto, 0); assert.equal(c.favor.monto, 22000, "100 000 de saldo menos 78 000 del periodo");
+  assert.equal(c.favorPeriodo.monto, 0);
+  assert.ok(juezDeReglas(p).observaciones.some(o => o.regla === "saldo" && /no se digita/.test(o.texto)));
+  // el portal calculó el crédito con 4 colones de diferencia: se tolera; 40 no
+  assert.deepEqual(comparar(p, { cf: 51996, det: 78004 }).map(d => d.casilla), []);
+  assert.deepEqual(comparar(p, { cf: 51960 }).map(d => d.casilla), ["cf"]);
+});
+
+test("Ficha de IVA por cliente, carril alterno (resumen CSV) y presentación con el saldo de la Cuenta Tributaria", async () => {
+  const { db, corridas, cfg, raiz } = servicio();
+  const companias = [{ id: 1, name: "Ceiba" }];
+  // la ficha: factor fijo, exentas con derecho, nombre en el portal, saldo confirmado
+  const f = hacienda.guardarFicha({ db, companiaId: 1, datos: { nombre_ovi: "CEIBA SOCIEDAD ANONIMA", factor: 90, factor_tipo: "prorrata", factor_anio: "2025", ventas_sin_iva: { ex: "con" }, saldo_favor: 5000, saldo_confirmado_en: "2026-01", saldo_fuente: "Cuenta Tributaria" }, quien: "victor", companias });
+  assert.equal(f.error, undefined, f.error); assert.equal(f.ficha.factor, 90);
+  assert.match((hacienda.guardarFicha({ db, companiaId: 1, datos: { factor: 150 }, quien: "v", companias }) || {}).error, /0 y 100/);
+  // la corrida toma la ficha: factor 90 y saldo 5 000 (confirmado después de cualquier declaración previa)
+  await corridas.correr("hacienda");
+  const d = db.declaraciones({ periodo: "2026-02", impuesto: "150" })[0];
+  assert.equal(d.paquete.totales.proporcion, 90); assert.equal(d.paquete.totales.credito, 46800); assert.equal(d.paquete.totales.saldoAnterior, 5000); assert.match(d.paquete.extra.fuenteSaldoAnterior, /ficha del cliente/);
+  assert.equal(d.paquete.extra.ficha.nombreOvi, "CEIBA SOCIEDAD ANONIMA");
+  assert.equal(hacienda.resumen(d).nombreOvi, "CEIBA SOCIEDAD ANONIMA");
+  // cambiar la ficha recalcula la declaración abierta sin volver a Odoo
+  const g = hacienda.guardarFicha({ db, companiaId: 1, datos: { factor: null }, quien: "victor", companias });
+  assert.equal(g.recalculadas, 1); assert.notEqual(db.declaracion(d.id).paquete.totales.proporcion, 90);
+  // carril alterno: un cliente de Odoo sin movimiento en el mes y otro que no está en Odoo
+  const csv = "Compañía;Periodo;Ventas 13;Ventas exentas;Compras 13;Compras 2\nCondominio Belén;2026-02;1.500.000;200.000;600.000;100.000\nCeiba;2026-03;100.000;;50.000;\n";
+  const prueba = hacienda.importarResumen({ db, texto: csv, quien: "asistente", companias, probar: true });
+  assert.equal(prueba.validas, 2); assert.equal(prueba.creadas, 0); assert.deepEqual(prueba.vista.map(v => [v.compania, v.enOdoo, v.ventas, v.compras]), [["Condominio Belén", false, 1700000, 700000], ["Ceiba", true, 100000, 50000]]);
+  const imp = hacienda.importarResumen({ db, texto: csv, quien: "asistente", companias });
+  assert.equal(imp.creadas, 2, JSON.stringify(imp.errores));
+  const belen = db.declaraciones({ periodo: "2026-02", impuesto: "150" }).find(x => x.compania === "Condominio Belén");
+  assert.ok(belen.compania_id >= 900000, "cliente externo con id propio"); assert.equal(belen.paquete.extra.fuente, "resumen");
+  const cb = Object.fromEntries(belen.paquete.casillas.map(x => [x.id, x.monto]));
+  assert.equal(cb.v13, 1500000); assert.equal(cb.d13, 195000); assert.equal(cb.c2, 100000); assert.equal(cb.s2, 2000); assert.equal(cb.vex, 200000);
+  assert.equal(db.fichaIva(belen.compania_id).fuente, "resumen");
+  // la corrida de Odoo no pisa lo subido a mano
+  await corridas.correr("hacienda");
+  assert.equal(db.declaraciones({ periodo: "2026-02", impuesto: "150" }).find(x => x.compania === "Condominio Belén").paquete.extra.fuente, "resumen");
+  // presentar con lo que dijo el portal: el saldo de la Cuenta Tributaria pasa al libro de saldos (la ficha) y lo que no calza se avisa
+  db.decidirDeclaracion(belen.id, "aprobada", "victor", null);
+  const pres = hacienda.registrarPresentacion({ db, id: belen.id, cuerpo: { numero: "IVA012026020100…", saldoCuentaTributaria: 0, retenciones: 12000, impuestoPeriodo: belen.paquete.totales.determinado }, quien: "victor" });
+  assert.equal(pres.ok, true); assert.ok(pres.avisos.some(a => /Retenciones/.test(a)));
+  assert.equal(db.fichaIva(belen.compania_id).saldo_favor, 0); assert.equal(db.fichaIva(belen.compania_id).saldo_confirmado_en, "2026-02");
+  assert.equal(db.declaracion(belen.id).presentacion.retenciones, 12000);
+  const noAprobada = hacienda.registrarPresentacion({ db, id: d.id, cuerpo: { numero: "x" }, quien: "v" });
+  assert.equal(noAprobada.codigo, 409);
+  // el listado de fichas junta ficha, último paquete y factor calculado
+  const lista = hacienda.fichasConFactor({ db, companias });
+  const ceiba = lista.find(x => x.companiaId === 1);
+  assert.equal(ceiba.ficha.nombre_ovi, "CEIBA SOCIEDAD ANONIMA"); assert.ok(ceiba.calculado && ceiba.calculado.periodo);
+  assert.ok(lista.find(x => x.compania === "Condominio Belén"));
+});
+
+test("En diciembre el agente calcula el factor del año siguiente con las ventas del año que cierra", async () => {
+  const datos = instancia();
+  const dic = { id: 5001, company_id: C1, move_type: "out_invoice", state: "posted", date: "2026-12-05", invoice_date: "2026-12-05", partner_id: [10, "P"], e_key: "5".padEnd(50, "1"), amount_untaxed: 0, reversed_entry_id: false };
+  datos["account.move"].push(dic);
+  datos["account.move.line"].push({ id: 5002, company_id: C1, move_id: [dic.id, "M"], move_type: "out_invoice", date: dic.date, parent_state: "posted", tax_ids: [1], balance: -100000, tax_line_id: false, account_id: [700, "Ventas"] },
+    { id: 5003, company_id: C1, move_id: [dic.id, "M"], move_type: "out_invoice", date: dic.date, parent_state: "posted", tax_ids: [], balance: -13000, tax_line_id: T13V, account_id: [210, "IVA"] });
+  const r = await agente.ejecutar({ odoo: new OdooSimulado(datos), cfg: { HACIENDA_MES: "2026-12" }, log: () => {} });
+  const p = r.paquetes.find(x => x.impuesto === "150");
+  const fs = p.extra.factorSiguiente;
+  // ventas 2026: 13 % → 1 000 000 (feb, neto de la nota) + 100 000 (ene) + 100 000 (dic) = 1 100 000… y exentas 200 000 → prorrata ≈ 84,6 %
+  assert.equal(fs.anio, "2027"); assert.equal(fs.conVentasDe, "2026"); assert.equal(fs.tipo, "prorrata");
+  assert.ok(fs.factor > 80 && fs.factor < 90, String(fs.factor));
+  assert.ok(!p.extra.distribucion || p.extra.distribucion.anio === "2025", "la del año anterior (2025) no tiene ventas en el simulado");
 });

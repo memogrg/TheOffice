@@ -53,13 +53,61 @@ export function clasificarImpuesto({ name = "", amount = null, amount_type = "pe
     else if (Number(amount) === 0) t = TARIFAS["01"];
   }
   if (!t) return null;
-  return { tarifa: t.id, tasa: t.tasa, etiqueta: t.etiqueta, derecho: t.derecho, noAcreditable, uso: type_tax_use, especial: code === "07" || code === "08" ? (code === "07" ? "cálculo especial" : "bienes usados") : null, exentoComo01: t.id === "0cd" && /exent/i.test(n) };
+  const autorepercusion = type_tax_use === "purchase" && /auto ?re ?percu|servicios? (del |en el )?exterior|importaci[oó]n de servicios|proveedor (del )?exterior/i.test(n);
+  return { tarifa: t.id, tasa: t.tasa, etiqueta: t.etiqueta, derecho: t.derecho, noAcreditable, uso: type_tax_use, especial: code === "07" || code === "08" ? (code === "07" ? "cálculo especial" : "bienes usados") : null, exentoComo01: t.id === "0cd" && /exent/i.test(n), autorepercusion };
 }
+
+// --- El crédito como lo calcula el portal ---
+// En TRIBU-CR se digitan las compras BRUTAS por tarifa y el portal reparte el crédito solo: con la
+// proporción de ventas del año anterior (compras «no identificadas», que es como declara la firma) y,
+// en cada cruce compra × venta, la menor de las dos tarifas; a ventas con derecho pleno (exportaciones,
+// exoneradas con derecho) va la tarifa de la compra, y a ventas sin derecho no va crédito. Por eso el
+// «factor» de un cliente puede ser una prorrata (vende con y sin derecho) o una tarifa reducida (vende
+// solo al 2 %: crédito 2/13 de sus compras al 13 %). La Oficina lo calcula igual, pero SOLO para
+// controlar lo que diga el portal: nunca se digita un crédito ya rebajado.
+//
+// distribucion: { anio, total, partes: [{ tipo: "tarifa"|"pleno"|"sin", tasa, monto, share }] } con share en 0–1.
+// ventasSinIva: la ficha del cliente puede decir si sus ventas exentas (ex), no sujetas (0sd) o al 0 % (0cd)
+// dan derecho a crédito («con») o no («sin»); sin ficha vale lo que dice la tarifa de Hacienda.
+export const derechoDe = (tarifa, ventasSinIva = {}) => (ventasSinIva && ventasSinIva[tarifa] ? ventasSinIva[tarifa] === "con" : Boolean(POR_ID[tarifa]?.derecho));
+export function distribucionDeVentas(agregados, anio = null, ventasSinIva = {}) {
+  const partes = new Map();
+  for (const a of agregados.filter(a => a.uso === "sale")) {
+    const base = Number(a.base) || 0, exo = Number(a.exoBase) || 0;
+    const t = POR_ID[a.tarifa]; if (!t) continue;
+    const gravada = base - exo;
+    const k = t.tasa > 0 ? `tarifa|${t.tasa}` : derechoDe(a.tarifa, ventasSinIva) ? "pleno|0" : "sin|0";
+    const x = partes.get(k) || { tipo: k.split("|")[0], tasa: t.tasa, monto: 0 }; x.monto += gravada; partes.set(k, x);
+    if (exo) { const p = partes.get("pleno|0") || { tipo: "pleno", tasa: 0, monto: 0 }; p.monto += exo; partes.set("pleno|0", p); }   // exoneradas: con derecho pleno
+  }
+  const lista = [...partes.values()].filter(x => x.monto > 0);
+  const total = r2(lista.reduce((t, x) => t + x.monto, 0));
+  return { anio, total, partes: lista.map(x => ({ ...x, monto: r2(x.monto), share: total > 0 ? x.monto / total : 0 })) };
+}
+// Tarifa de crédito que el portal aplica a una compra de tasa `t` según la distribución de ventas (en %).
+export function tarifaAplicada(t, distribucion) {
+  if (!distribucion || !distribucion.total) return t;        // sin ventas conocidas: la tarifa de la compra (la Oficina lo avisa aparte)
+  let r = 0;
+  for (const p of distribucion.partes) r += p.share * (p.tipo === "sin" ? 0 : p.tipo === "pleno" ? t : Math.min(t, p.tasa));
+  return r2(r);
+}
+// Qué clase de factor tiene el cliente: 100 % (solo ventas gravadas con derecho), prorrata (hay ventas
+// sin derecho) o tarifa reducida (vende a tarifas menores que las de sus compras).
+export function tipoDeFactor(distribucion, tasaCompra = 13) {
+  if (!distribucion || !distribucion.total) return "sin-ventas";
+  const sin = distribucion.partes.some(p => p.tipo === "sin"), reducida = distribucion.partes.some(p => p.tipo === "tarifa" && p.tasa < tasaCompra);
+  return sin && reducida ? "prorrata y tarifa reducida" : sin ? "prorrata" : reducida ? "tarifa reducida" : "pleno";
+}
+
+// La ficha de IVA (fila de la base) en la forma que usa el paquete.
+export const fichaParaPaquete = f => (f ? { nombreOvi: f.nombre_ovi || null, fuente: f.fuente || "odoo", factor: f.factor ?? null, factorTipo: f.factor_tipo || null, factorAnio: f.factor_anio || null, ventasSinIva: f.ventas_sin_iva || {}, particularidades: f.particularidades || {}, saldoFavor: Number(f.saldo_favor) || 0, saldoConfirmadoEn: f.saldo_confirmado_en || null, saldoFuente: f.saldo_fuente || null } : null);
 
 // Arma el paquete del formulario 150 de una compañía y un mes.
 // agregados: [{ impuestoId, nombre, tarifa, tasa, derecho, noAcreditable, uso: sale|purchase, base, impuesto, documentos,
 //               exoBase, exoImpuesto, documentosExonerados }]  (lo exonerado es opcional)
-// extra: { saldoAFavorAnterior, proporcion (0–100, null = no aplica), anterior: {debito, credito} del mes previo, borradores, rechazadosHacienda, comprasSinAceptar, sinClasificar: [nombres] }
+// extra: { saldoAFavorAnterior, proporcion (0–100: factor fijado a mano; null = se calcula como el portal), distribucion (ventas del año anterior,
+//          distribucionDeVentas), ficha (la ficha de IVA del cliente), anterior: {debito, credito} del mes previo, borradores, rechazadosHacienda,
+//          comprasSinAceptar, sinClasificar: [nombres] }
 // Las casillas van en colones enteros, como las pide el portal; el rastro conserva los centavos.
 // Una venta a un cliente exonerado (zona franca, art. 8) lleva el impuesto de su tarifa pero no se cobra:
 // Odoo (TecnoDEM) lo revierte con una línea de exoneración. Aquí esa base sale de la tarifa y va a su
@@ -75,11 +123,13 @@ export function paquete150({ compania, companiaId, periodo, agregados = [], extr
   const rastroExo = xs => xs.filter(a => a.exoBase).map(a => ({ impuestoId: a.impuestoId, impuesto: a.nombre, tarifa: a.tarifa, base: r2(a.exoBase), impuesto_monto: r2(a.exoImpuesto), documentos: a.documentosExonerados || 0 }));
 
   // Ventas: base gravada e IVA por tarifa; lo exonerado aparte
+  const vsi = extra.ficha?.ventasSinIva || {};
   let ventasTotal = 0, debito = 0, ventasConDerecho = 0;
   for (const t of ORDEN_TARIFAS) {
     const xs = de("sale", t); if (!xs.length && !["13", "ex", "0sd"].includes(t)) continue;
-    const base = c(`v${t}`, "ventas", `Ventas ${POR_ID[t].etiqueta}`, gravada(xs), rastro(xs), { tarifa: t, tasa: POR_ID[t].tasa });
-    ventasTotal += base; if (POR_ID[t].derecho) ventasConDerecho += base;
+    const derecho = derechoDe(t, vsi);
+    const base = c(`v${t}`, "ventas", `Ventas ${POR_ID[t].etiqueta}${POR_ID[t].tasa === 0 ? (derecho ? " (con derecho a crédito pleno)" : " (sin derecho a crédito)") : ""}`, gravada(xs), rastro(xs), { tarifa: t, tasa: POR_ID[t].tasa, derecho, ...(vsi[t] ? { segunFicha: true } : {}) });
+    ventasTotal += base; if (derecho) ventasConDerecho += base;
     if (POR_ID[t].tasa > 0) debito += c(`d${t}`, "debito", `IVA cobrado ${POR_ID[t].etiqueta}`, suma(xs, "impuesto"), rastro(xs), { tarifa: t, tasa: POR_ID[t].tasa, base });
   }
   const ventasExo = agregados.filter(a => a.uso === "sale" && a.exoBase);
@@ -108,22 +158,45 @@ export function paquete150({ compania, companiaId, periodo, agregados = [], extr
   c("ctot", "compras", "Total de compras", comprasTotal, [], { total: true });
   c("stot", "credito", "Total IVA pagado", soportado, [], { total: true });
   c("sna", "credito", "IVA no acreditable (impuestos marcados así)", noAcreditable, rastro(agregados.filter(a => a.uso === "purchase" && a.noAcreditable)));
-  // Proporción (prorrata): si no viene, la del periodo = ventas con derecho / ventas totales
-  const propCalculada = ventasTotal > 0 ? r2(ventasConDerecho / ventasTotal * 100) : 100;
-  const proporcion = extra.proporcion == null ? propCalculada : r2(extra.proporcion);
-  c("prop", "credito", "Proporción de crédito aplicable (%)", proporcion, [], { porcentaje: true, calculada: propCalculada, confirmada: extra.proporcion != null });
-  const credito = c("cf", "credito", "Crédito fiscal del periodo", soportado * proporcion / 100, [], { total: true });
-  const saf = c("saf", "determinacion", "Saldo a favor del periodo anterior", extra.saldoAFavorAnterior || 0, [], { fuente: extra.fuenteSaldoAnterior || null });
-  const det = r2(debito - credito - saf);
-  c("det", "determinacion", "Impuesto determinado (débito − crédito − saldo anterior)", det, [], { total: true });
-  c("pagar", "determinacion", "Impuesto a pagar", Math.max(0, det), [], { total: true, resultado: true });
-  c("favor", "determinacion", "Saldo a favor para el periodo siguiente", Math.max(0, -det), [], { total: true, resultado: true });
+  // Débito por autorepercusión (servicios del exterior, con FEC): lo suma el portal al impuesto
+  const arepXs = agregados.filter(a => a.uso === "purchase" && a.autorepercusion);
+  const arep = arepXs.length ? c("arep", "determinacion", "Débito por auto repercusión del impuesto (servicios del exterior)", suma(arepXs, "impuesto"), rastro(arepXs)) : 0;
 
-  const totales = { ventas: r2(ventasTotal), debito: r2(debito), compras: r2(comprasTotal), soportado: r2(soportado), noAcreditable: r2(noAcreditable), proporcion, credito, saldoAnterior: saf,
-    determinado: det, pagar: Math.max(0, det), favor: Math.max(0, -det),
+  // El crédito como lo calcula el portal: compras brutas por tarifa × la tarifa que el portal aplica
+  // según las ventas del año anterior (o del periodo, si no hay año anterior). Un factor fijado a
+  // mano (extra.proporcion o la ficha) sustituye ese cálculo. Todo esto es CONTROL: el portal lo hace
+  // solo y la Oficina compara; el crédito rebajado nunca se digita.
+  const propDelMes = ventasTotal > 0 ? r2(ventasConDerecho / ventasTotal * 100) : 100;
+  const dist = extra.distribucion && extra.distribucion.total ? extra.distribucion : distribucionDeVentas(agregados, null, vsi);
+  const fuenteDist = extra.distribucion && extra.distribucion.total ? `ventas de ${extra.distribucion.anio}` : ventasTotal > 0 ? "ventas del periodo (sin año anterior)" : "sin ventas conocidas";
+  const factorFijo = extra.proporcion != null ? r2(extra.proporcion) : extra.ficha && extra.ficha.factor != null ? r2(extra.ficha.factor) : null;
+  let creditoEsperado = 0; const porTarifa = [];
+  for (const t of ORDEN_TARIFAS) {
+    const xs = de("purchase", t).filter(a => !a.noAcreditable); if (!xs.length || !POR_ID[t].tasa) continue;
+    const base = gravada(xs), tasa = POR_ID[t].tasa, aplicada = factorFijo != null ? r2(tasa * factorFijo / 100) : tarifaAplicada(tasa, dist);
+    const cr = factorFijo != null ? r2(suma(xs, "impuesto") * factorFijo / 100) : r2(base * aplicada / 100);
+    creditoEsperado += cr; porTarifa.push({ tarifa: t, tasa, base, soportado: r2(suma(xs, "impuesto")), tarifaAplicada: aplicada, credito: cr, gastoUtilidades: r2(suma(xs, "impuesto") - cr) });
+  }
+  const factor = soportado > 0 ? r2(creditoEsperado / soportado * 100) : factorFijo ?? 100;
+  const tipoFactor = factorFijo != null ? (extra.ficha?.factorTipo || "fijado a mano") : tipoDeFactor(dist);
+  c("prop", "credito", "Factor de crédito esperado (%) — lo aplica el portal, solo para control", factor, porTarifa.map(x => ({ impuesto: `compras ${POR_ID[x.tarifa].etiqueta}`, base: x.base, impuesto_monto: x.soportado, tarifa_aplicada: x.tarifaAplicada, credito: x.credito })),
+    { porcentaje: true, calculada: propDelMes, confirmada: factorFijo != null, tipo: tipoFactor, fuente: factorFijo != null ? (extra.proporcion != null ? "ajuste de la declaración" : `ficha del cliente (${extra.ficha?.factorAnio || "sin año"})`) : fuenteDist, informativo: true });
+  const credito = c("cf", "credito", "Crédito fiscal del periodo (lo calcula el portal; debe coincidir)", creditoEsperado, [], { total: true, esperado: true });
+  c("gu", "credito", "Gasto para utilidades (IVA pagado que no se acredita)", soportado - creditoEsperado, [], { total: true, esperado: true, informativo: true });
+  const det = r2(debito + arep - credito);
+  c("det", "determinacion", "Impuesto determinado (débito − crédito; como lo muestra el portal)", det, [], { total: true });
+  c("favorPeriodo", "determinacion", "Saldo a favor del periodo (si el crédito supera al débito)", Math.max(0, -det), [], { total: true, esperado: true });
+  // El saldo a favor acumulado NO se digita: la Cuenta Tributaria lo aplica al presentar. Aquí es control.
+  const saf = c("saf", "determinacion", "Saldo a favor acumulado en la Cuenta Tributaria (control; no se digita)", extra.saldoAFavorAnterior || 0, [], { fuente: extra.fuenteSaldoAnterior || null, informativo: true });
+  const neto = r2(det - saf);
+  c("pagar", "determinacion", "Impuesto a pagar esperado (tras compensar el saldo)", Math.max(0, neto), [], { total: true, resultado: true, control: true });
+  c("favor", "determinacion", "Saldo a favor que queda para el periodo siguiente", Math.max(0, -neto), [], { total: true, resultado: true, control: true });
+
+  const totales = { ventas: r2(ventasTotal), debito: r2(debito), autorepercusion: r2(arep), compras: r2(comprasTotal), soportado: r2(soportado), noAcreditable: r2(noAcreditable), proporcion: factor, tipoFactor, credito, gastoUtilidades: r2(soportado - credito), saldoAnterior: saf,
+    determinado: det, favorPeriodo: Math.max(0, -det), pagar: Math.max(0, neto), favor: Math.max(0, -neto),
     ventasExoneradas: r2(suma(ventasExo, "exoBase")), ivaExonerado: r2(suma(ventasExo, "exoImpuesto")), comprasExoneradas: r2(suma(comprasExo, "exoBase")), documentosVenta: agregados.filter(a => a.uso === "sale").reduce((t, a) => t + (a.documentos || 0), 0),
     documentosCompra: agregados.filter(a => a.uso === "purchase").reduce((t, a) => t + (a.documentos || 0), 0) };
-  return { impuesto: "150", formulario: FORMULARIOS[150].nombre, compania, companiaId, periodo, casillas, totales, extra: { ...extra, proporcionCalculada: propCalculada } };
+  return { impuesto: "150", formulario: FORMULARIOS[150].nombre, compania, companiaId, periodo, casillas, totales, extra: { ...extra, proporcionCalculada: propDelMes, creditoPorTarifa: porTarifa, distribucionUsada: dist, fuenteDistribucion: fuenteDist } };
 }
 
 // Renta de sociedades (102), anual, desde los saldos del año por tipo de cuenta de Odoo.
@@ -187,7 +260,13 @@ export function juezDeReglas(p) {
     if (p.totales.comprasExoneradas) ob("exoneracion", "info", `₡${colones(p.totales.comprasExoneradas)} de compras con exoneración propia: sin IVA pagado, no generan crédito.`);
     if ((x.especiales || []).length) ob("especial", "info", `Impuestos de régimen especial en el periodo (${x.especiales.slice(0, 3).join(", ")}): revisar que el formulario los lleve donde corresponde.`);
     if (x.notasSinLigar) ob("notas", "info", `${x.notasSinLigar} notas de crédito del periodo sin ligar a su factura.`);
-    if (cas.prop && cas.prop.monto < 100 && !cas.prop.confirmada) ob("prorrata", "alto", `La proporción de crédito salió en ${cas.prop.monto}% por las ventas sin derecho del periodo. Confirme la prorrata de la compañía antes de declarar.`);
+    if (cas.prop && cas.prop.monto < 100 && !cas.prop.confirmada) ob("prorrata", "alto", `El factor de crédito esperado es ${cas.prop.monto}% (${cas.prop.tipo}, según ${cas.prop.fuente}). El portal lo aplica solo con las ventas del año anterior: confirme que coincida con la ficha del cliente antes de cargar.`);
+    if (cas.prop && (cas.prop.monto < 0 || cas.prop.monto > 100)) ob("factor", "critico", `El factor de crédito (${cas.prop.monto}%) está fuera de 0–100 %: hay un error en la ficha o en las ventas del año anterior.`);
+    if (x.ficha && x.ficha.factor != null && !x.ficha.factorAnio) ob("factor", "alto", "La ficha del cliente tiene un factor de crédito sin el año de cálculo: anótelo (el factor se recalcula cada diciembre).");
+    if (cas.prop && cas.prop.fuente === "sin ventas conocidas" && p.totales.soportado > 0) ob("factor", "alto", "No hay ventas del año anterior ni del periodo para saber qué tarifa de crédito aplicará el portal: fije el factor en la ficha del cliente.");
+    for (const k of Object.keys(cas)) if (/^v/.test(k) && !cas[k].total && cas[k].monto < 0) ob("ventas-negativas", "alto", `${cas[k].etiqueta}: ₡${colones(cas[k].monto)}. Hay notas de crédito o reversiones mayores que las ventas del mes: el portal no acepta ventas negativas; revisar antes de cargar.`);
+    if (p.totales.autorepercusion > 0) ob("autorepercusion", "alto", `₡${colones(p.totales.autorepercusion)} de IVA por auto repercusión (servicios del exterior): solo vale con la factura electrónica de compra (FEC) emitida antes de declarar; sin FEC no hay crédito ni gasto deducible.`);
+    if (p.totales.saldoAnterior > 0) ob("saldo", "info", `Saldo a favor acumulado de ₡${colones(p.totales.saldoAnterior)} (${cas.saf?.fuente || "sin fuente"}): no se digita; la Cuenta Tributaria lo aplica al presentar. Después de presentar, registre el saldo que muestre la Cuenta Tributaria.`);
     if (x.anterior && (x.anterior.debito || x.anterior.credito)) {
       const v = (a, b) => (a === 0 ? (b === 0 ? 0 : 1) : Math.abs(b - a) / Math.abs(a));
       if (v(x.anterior.debito, p.totales.debito) > 0.5 && Math.abs(p.totales.debito - x.anterior.debito) > 100000) ob("variacion", "alto", `El IVA cobrado cambió ${Math.round(v(x.anterior.debito, p.totales.debito) * 100)}% contra el mes anterior (₡${colones(x.anterior.debito)} → ₡${colones(p.totales.debito)}).`);
@@ -195,7 +274,7 @@ export function juezDeReglas(p) {
     }
     if (!p.totales.ventas && !p.totales.compras) ob("actividad", "info", "Sin ventas ni compras en el periodo: la declaración va en cero (si la compañía sigue activa ante Hacienda, igual se presenta).");
     else if (!p.totales.ventas && p.totales.soportado > 0) ob("sin-ventas", "alto", `Sin ventas en el periodo y ₡${colones(p.totales.soportado)} de IVA pagado: el portal lo manda entero a gasto para utilidades (crédito 0) salvo que se marque «Aunque no declaro ventas, requiero usar créditos». Decidir antes de cargar; la Oficina lo calculó como crédito.`);
-    if (p.totales.favor > 0) ob("favor", "info", `Queda un saldo a favor de ₡${colones(p.totales.favor)} para el periodo siguiente.`);
+    if (p.totales.favor > 0) ob("favor", "info", `Quedaría un saldo a favor de ₡${colones(p.totales.favor)} para el periodo siguiente (control contra la Cuenta Tributaria).`);
   }
   if (p.impuesto === "102") {
     ob("validar", "alto", "Mapeo por validar con el contador: gastos no deducibles, tarifa aplicable, pagos parciales y retenciones.");
@@ -214,14 +293,17 @@ export const semaforoDe = obs => (obs.some(o => o.nivel === "critico") ? "rojo" 
 // leido: { casillaId: monto }. Devuelve las diferencias.
 // El portal recalcula el IVA de cada tarifa desde la base (base × tasa, redondeado una vez), mientras
 // Odoo redondea línea por línea: en esas casillas se admite ₡1 por documento de diferencia.
-export function comparar(p, leido = {}, { tolerancia = 1 } = {}) {
+// Las casillas que el portal calcula (crédito, gasto para utilidades, determinado) admiten la tolerancia
+// de crédito de la firma (toleranciaCredito, ₡5 por omisión), porque el portal reparte con su propia
+// proporción y redondea a su manera.
+export function comparar(p, leido = {}, { tolerancia = 1, toleranciaCredito = 5 } = {}) {
   const dif = [];
   for (const c of p.casillas) {
     if (!(c.id in leido)) continue;
     const v = Number(leido[c.id]);
     if (!Number.isFinite(v)) { dif.push({ casilla: c.id, etiqueta: c.etiqueta, paquete: c.monto, portal: leido[c.id], motivo: "ilegible" }); continue; }
     const docs = (c.rastro || []).reduce((t, r) => t + (Number(r.documentos) || 0), 0);
-    const tol = c.base != null && c.tasa ? Math.max(tolerancia, docs) : tolerancia;
+    const tol = c.esperado || c.id === "det" ? Math.max(toleranciaCredito, tolerancia) : c.base != null && c.tasa ? Math.max(tolerancia, docs) : tolerancia;
     if (Math.abs(v - c.monto) > tol) dif.push({ casilla: c.id, etiqueta: c.etiqueta, paquete: c.monto, portal: r2(v), diferencia: r2(v - c.monto) });
   }
   return dif;

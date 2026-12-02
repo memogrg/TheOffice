@@ -16,7 +16,7 @@ La Oficina contable desde el Claude de quien declara. Dos cosas:
 | --- | --- |
 | Skill `declarar-iva` | El paso a paso en el portal, las reglas (nunca presentar, nunca cambiar cifras) y la tabla casilla → campo del portal, levantada del formulario real |
 | Skill `oficina` | Cuándo usar cada lectura de la Oficina, cómo responder (cifras de la corrida, quién destraba cada pendiente) y qué no hacer nunca (aprobar, aplicar, enviar) |
-| Servidor MCP `oficina` | `declaraciones_pendientes`, `declaracion`, `registrar_carga`, `registrar_presentacion`, `estado_oficina`; y desde v0.4 `hallazgos`, `cierre_de_mes`, `companias`, `reglas_firma`, `preguntar_director` |
+| Servidor MCP `oficina` | `declaraciones_pendientes` (filtra por compañía), `declaracion`, `registrar_carga`, `registrar_presentacion` (con el saldo de la Cuenta Tributaria, retenciones y pago), `ficha_iva`, `guardar_ficha_iva`, `estado_oficina`; y desde v0.4 `hallazgos`, `cierre_de_mes`, `companias`, `reglas_firma`, `preguntar_director` |
 
 Necesita **Claude in Chrome** para actuar en el navegador de la persona, con permiso solo para el
 sitio de Hacienda.
@@ -36,6 +36,11 @@ sitio de Hacienda.
 3. La Oficina compara lo leído con el paquete (y con el prellenado de Hacienda) y baja el semáforo si algo no calza.
 4. Una persona aprueba en la Oficina, con su nombre.
 5. La persona toca Presentar en el portal; el plugin registra el número.
+
+v0.5 (2 dic 2026) incorpora la propuesta de Victor: compras brutas y proporción solo para control, el crédito esperado como lo
+calcula el portal (prorrata o tarifa reducida), el saldo a favor como libro de saldos en la ficha del cliente (nunca casilla),
+la ficha de IVA por cliente con el nombre exacto en el portal, el carril alterno (resumen CSV) para los clientes fuera de
+Odoo, y el modo comparación para el piloto en paralelo.
 
 Primera sesión real contra el portal: 30 nov 2026, en modo consulta (sin escribir). `skills/declarar-iva/references/casillas-150.md`
 tiene el formulario 150 de TRIBU-CR tal como es (cinco secciones, acordeones por tarifa, nombres exactos de los campos) y

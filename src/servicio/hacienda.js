@@ -8,7 +8,8 @@
 // El juez tiene dos capas: las reglas (src/lib/hacienda.js, siempre) y un modelo de lenguaje que lee
 // el paquete y dice en palabras qué le parece raro. El modelo no cambia cifras: solo puede dejar el
 // semáforo igual o ponerlo peor.
-import { paquete150, paquete102, juezDeReglas, comparar, semaforoDe, FORMULARIOS, r2 } from "../lib/hacienda.js";
+import { paquete150, paquete102, juezDeReglas, comparar, semaforoDe, FORMULARIOS, r2, fichaParaPaquete, TARIFAS, tipoDeFactor, tarifaAplicada, distribucionDeVentas } from "../lib/hacienda.js";
+import { leerCSV, leerMonto } from "../lib/diferidos.js";
 
 const API = "https://api.anthropic.com/v1/messages";
 const PEOR = { verde: 0, amarillo: 1, rojo: 2 };
@@ -22,7 +23,10 @@ export function recalcular({ db, id }) {
   if (!d) return { error: "No existe esa declaración." };
   const aj = d.ajustes || {}, p = d.paquete;
   let nuevo;
-  if (d.impuesto === "150") nuevo = paquete150({ compania: d.compania, companiaId: d.compania_id, periodo: d.periodo, agregados: p.fuentes || [], extra: { ...p.extra, proporcion: aj.proporcion ?? null, saldoAFavorAnterior: aj.saldoAnterior ?? p.extra?.saldoAFavorAnterior ?? 0, fuenteSaldoAnterior: aj.saldoAnterior != null ? "indicado a mano" : p.extra?.fuenteSaldoAnterior } });
+  if (d.impuesto === "150") {
+    const ficha = fichaParaPaquete(db.fichaIva ? db.fichaIva(d.compania_id) : null);   // la ficha pudo cambiar desde la corrida
+    nuevo = paquete150({ compania: d.compania, companiaId: d.compania_id, periodo: d.periodo, agregados: p.fuentes || [], extra: { ...p.extra, ficha, proporcion: aj.proporcion ?? null, saldoAFavorAnterior: aj.saldoAnterior ?? p.extra?.saldoAFavorAnterior ?? 0, fuenteSaldoAnterior: aj.saldoAnterior != null ? "indicado a mano" : p.extra?.fuenteSaldoAnterior } });
+  }
   else if (d.impuesto === "102") nuevo = paquete102({ compania: d.compania, companiaId: d.compania_id, periodo: d.periodo, saldos: p.fuentes || [], extra: { ...p.extra, tarifa: aj.tarifa ?? p.extra?.tarifa ?? 30, pagosParciales: aj.pagosParciales ?? p.extra?.pagosParciales ?? 0, retenciones: aj.retenciones ?? p.extra?.retenciones ?? 0 } });
   else return { ok: true, sinCambio: true };
   nuevo.fuentes = p.fuentes;
@@ -77,6 +81,115 @@ export async function juezIA({ db, cfg, id, quien, fetchImpl = globalThis.fetch 
   return { ok: true, juez };
 }
 
+// --- La ficha de IVA de cada cliente (lo que no sale de Odoo y vale todo el año) ---
+const TIPOS_FACTOR = ["prorrata", "tarifa reducida", "pleno", "prorrata y tarifa reducida"];
+export function guardarFicha({ db, companiaId, datos, quien, companias = [] }) {
+  const cia = Number(companiaId);
+  const d = datos || {};
+  const limpio = {};
+  const conocida = companias.find(c => c.id === cia), prev = db.fichaIva(cia);
+  limpio.compania = String(d.compania || prev?.compania || conocida?.name || conocida?.nombre || "").trim();
+  if (!limpio.compania) return { error: "Falta el nombre de la compañía." };
+  if ("nombre_ovi" in d) limpio.nombre_ovi = String(d.nombre_ovi || "").trim() || null;
+  if ("fuente" in d) { if (!["odoo", "resumen"].includes(d.fuente)) return { error: "fuente: odoo o resumen." }; limpio.fuente = d.fuente; }
+  if ("factor" in d) {
+    if (d.factor == null || d.factor === "") limpio.factor = null;
+    else { const n = Number(String(d.factor).replace(",", ".")); if (!Number.isFinite(n) || n < 0 || n > 100) return { error: "factor: porcentaje entre 0 y 100 (vacío = se calcula como el portal)." }; limpio.factor = n; }
+  }
+  if ("factor_tipo" in d) { if (d.factor_tipo && !TIPOS_FACTOR.includes(d.factor_tipo)) return { error: `factor_tipo: ${TIPOS_FACTOR.join(", ")}.` }; limpio.factor_tipo = d.factor_tipo || null; }
+  if ("factor_anio" in d) { if (d.factor_anio && !/^\d{4}$/.test(String(d.factor_anio))) return { error: "factor_anio: AAAA." }; limpio.factor_anio = d.factor_anio ? String(d.factor_anio) : null; }
+  if ("ventas_sin_iva" in d) {
+    const v = d.ventas_sin_iva && typeof d.ventas_sin_iva === "object" ? d.ventas_sin_iva : {};
+    for (const [k, val] of Object.entries(v)) { if (!["ex", "0sd", "0cd"].includes(k)) return { error: `ventas_sin_iva: clases ex, 0sd, 0cd.` }; if (val && !["con", "sin"].includes(val)) return { error: "ventas_sin_iva: con o sin (derecho a crédito)." }; }
+    limpio.ventas_sin_iva = Object.fromEntries(Object.entries(v).filter(([, val]) => val));
+  }
+  if ("particularidades" in d) limpio.particularidades = d.particularidades && typeof d.particularidades === "object" ? d.particularidades : {};
+  if ("saldo_favor" in d) { const n = Number(String(d.saldo_favor ?? 0).replace(/\./g, "").replace(",", ".")); if (!Number.isFinite(n) || n < 0) return { error: "saldo_favor: colones, cero o más." }; limpio.saldo_favor = n; if (!("saldo_confirmado_en" in d)) limpio.saldo_confirmado_en = prev?.saldo_confirmado_en || null; }
+  if ("saldo_confirmado_en" in d) { if (d.saldo_confirmado_en && !/^\d{4}-\d{2}$/.test(String(d.saldo_confirmado_en))) return { error: "saldo_confirmado_en: periodo AAAA-MM." }; limpio.saldo_confirmado_en = d.saldo_confirmado_en || null; }
+  if ("saldo_fuente" in d) limpio.saldo_fuente = String(d.saldo_fuente || "").slice(0, 200) || null;
+  if ("notas" in d) limpio.notas = String(d.notas || "").slice(0, 2000) || null;
+  const f = db.guardarFichaIva(cia, limpio, quien);
+  // las declaraciones abiertas de ese cliente se recalculan con la ficha nueva
+  const recalculadas = [];
+  for (const dec of db.declaraciones({ companiaId: cia, impuesto: "150" }).filter(x => ["preparada", "revisada", "rechazada"].includes(x.estado))) { recalcular({ db, id: dec.id }); recalculadas.push(dec.id); }
+  return { ok: true, ficha: f, recalculadas: recalculadas.length };
+}
+// El factor del año siguiente que la Oficina calculó en diciembre (viene en el paquete) y lo que dice la ficha.
+export function fichasConFactor({ db, companias = [] }) {
+  const fichas = new Map(db.fichasIva().map(f => [f.compania_id, f]));
+  const ultimas = new Map();
+  for (const d of db.declaraciones({ impuesto: "150" })) if (!ultimas.has(d.compania_id)) ultimas.set(d.compania_id, d);   // vienen por periodo DESC
+  const ids = new Set([...fichas.keys(), ...ultimas.keys(), ...companias.map(c => c.id)]);
+  return [...ids].map(id => {
+    const f = fichas.get(id) || null, d = ultimas.get(id) || null, p = d?.paquete;
+    return { companiaId: id, compania: f?.compania || d?.compania || companias.find(c => c.id === id)?.name || String(id), ficha: f, ultimaDeclaracion: d ? { periodo: d.periodo, estado: d.estado, semaforo: d.juez?.semaforo || null } : null,
+      calculado: p ? { factor: p.totales.proporcion, tipo: p.totales.tipoFactor, fuente: p.extra?.fuenteDistribucion || null, periodo: d.periodo } : null,
+      factorSiguiente: p?.extra?.factorSiguiente || null, saldoEsperado: p ? p.totales.favor : null };
+  }).sort((a, b) => a.compania.localeCompare(b.compania));
+}
+
+// --- Carril alterno: un resumen por cliente (CSV) para los que no salen de Odoo ---
+// Columnas (una fila por compañía y periodo): compania, periodo, y las casillas por tarifa:
+//   ventas_13, ventas_4, ventas_2, ventas_1, ventas_05, ventas_0cd (con derecho), ventas_exentas, ventas_0sd (sin derecho), ventas_exoneradas,
+//   compras_13, compras_4, compras_2, compras_1, compras_05, compras_exentas, compras_exoneradas; opcional iva_13… si el reporte trae el IVA (si no, base × tasa).
+// El paquete que sale es el mismo que arma el agente desde Odoo: pasa por el juez, el plugin y la aprobación igual.
+const COL = { ventas: { "13": ["ventas_13", "v13"], "4": ["ventas_4", "v4"], "2": ["ventas_2", "v2"], "1": ["ventas_1", "v1"], "05": ["ventas_05", "ventas_0_5", "v05"], "0cd": ["ventas_0cd", "ventas_0_con_derecho", "exportaciones", "v0cd"], "ex": ["ventas_exentas", "exentas", "vex"], "0sd": ["ventas_0sd", "ventas_no_sujetas", "no_sujetas", "v0sd"] },
+  compras: { "13": ["compras_13", "c13"], "4": ["compras_4", "c4"], "2": ["compras_2", "c2"], "1": ["compras_1", "c1"], "05": ["compras_05", "compras_0_5", "c05"], "ex": ["compras_exentas", "compras_sin_iva", "cex"], "0cd": ["compras_0cd", "c0cd"] } };
+const col = (fila, nombres) => { for (const n of nombres) if (fila[n] != null && String(fila[n]).trim() !== "") return leerMonto(fila[n]); return null; };
+export function importarResumen({ db, texto, periodo = null, quien, companias = [], probar = false }) {
+  const filas = leerCSV(texto);
+  if (!filas.length) return { error: "El archivo no tiene filas (¿tiene la fila de encabezados?)." };
+  const ok = [], errores = [];
+  for (const f of filas) {
+    const nombre = String(f.compania || f.compañia || f.cliente || f.empresa || "").trim();
+    const per = String(f.periodo || periodo || "").trim();
+    const e = [];
+    if (!nombre) e.push("Falta la compañía.");
+    if (!/^\d{4}-\d{2}$/.test(per)) e.push("Periodo: AAAA-MM (en la columna periodo o al importar).");
+    const agregados = [];
+    for (const [uso, mapa] of [["sale", COL.ventas], ["purchase", COL.compras]]) for (const [tarifa, nombres] of Object.entries(mapa)) {
+      const base = col(f, nombres); if (base == null) continue;
+      const t = Object.values(TARIFAS).find(x => x.id === tarifa);
+      const ivaCol = col(f, nombres.map(n => n.replace(/^(ventas|compras)_/, "iva_$1_")));
+      agregados.push({ impuestoId: null, nombre: `${uso === "sale" ? "ventas" : "compras"} ${t.etiqueta} (resumen subido)`, tarifa, tasa: t.tasa, derecho: t.derecho, noAcreditable: false, uso, base: r2(base), impuesto: r2(ivaCol != null ? ivaCol : base * t.tasa / 100), documentos: 0, exoBase: 0, exoImpuesto: 0, documentosExonerados: 0 });
+    }
+    const exoV = col(f, ["ventas_exoneradas", "vexo"]), exoC = col(f, ["compras_exoneradas", "cexo"]);
+    if (exoV) agregados.push({ impuestoId: null, nombre: "ventas a clientes exonerados (resumen subido)", tarifa: "13", tasa: 13, derecho: true, noAcreditable: false, uso: "sale", base: r2(exoV), impuesto: 0, documentos: 0, exoBase: r2(exoV), exoImpuesto: r2(exoV * 0.13), documentosExonerados: 0 });
+    if (exoC) agregados.push({ impuestoId: null, nombre: "compras con exoneración propia (resumen subido)", tarifa: "13", tasa: 13, derecho: true, noAcreditable: false, uso: "purchase", base: r2(exoC), impuesto: 0, documentos: 0, exoBase: r2(exoC), exoImpuesto: 0, documentosExonerados: 0 });
+    if (!agregados.length) e.push("Sin cifras: hace falta al menos una columna de ventas o compras por tarifa.");
+    if (e.length) { errores.push({ fila: f._fila, errores: e }); continue; }
+    const norm = x => String(x).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+    const conocida = companias.find(c => norm(c.name || c.nombre) === norm(nombre)) || companias.filter(c => norm(c.name || c.nombre).includes(norm(nombre)));
+    let companiaId, compania, fuente;
+    if (conocida && !Array.isArray(conocida)) { companiaId = conocida.id; compania = conocida.name || conocida.nombre; fuente = "odoo"; }
+    else if (Array.isArray(conocida) && conocida.length === 1) { companiaId = conocida[0].id; compania = conocida[0].name || conocida[0].nombre; fuente = "odoo"; }
+    else if (Array.isArray(conocida) && conocida.length > 1) { errores.push({ fila: f._fila, errores: [`«${nombre}» calza con ${conocida.length} compañías de Odoo: escriba el nombre completo.`] }); continue; }
+    else { companiaId = probar ? null : db.clienteExterno(nombre, quien); compania = nombre; fuente = "resumen"; }
+    ok.push({ fila: f._fila, companiaId, compania, periodo: per, agregados, fuente, enOdoo: fuente === "odoo" });
+  }
+  const creadas = [];
+  if (!probar) {
+    const paquetes = ok.map(x => {
+      const ficha = fichaParaPaquete(db.fichaIva(x.companiaId));
+      const previa = db.declaracionAnterior(x.companiaId, "150", x.periodo);
+      const saldoFicha = ficha && ficha.saldoConfirmadoEn && (!previa || ficha.saldoConfirmadoEn >= previa.periodo) ? ficha.saldoFavor : null;
+      const p = paquete150({ compania: x.compania, companiaId: x.companiaId, periodo: x.periodo, agregados: x.agregados, extra: { fuente: "resumen", subidoPor: quien, fila: x.fila, ficha, saldoAFavorAnterior: saldoFicha ?? previa?.favor ?? 0, fuenteSaldoAnterior: saldoFicha != null ? "ficha del cliente" : previa ? `declaración ${previa.periodo} en la Oficina` : null } });
+      p.fuentes = x.agregados; p.juez = juezDeReglas(p); return p;
+    });
+    // se guardan como si viniera del agente, pero con fuente «resumen»: la corrida de Odoo no las pisa
+    const previas = new Map(paquetes.map(p => [p.companiaId + "|" + p.periodo, db.declaraciones({ companiaId: p.companiaId, periodo: p.periodo, impuesto: "150" })[0] || null]));
+    for (const p of paquetes) {
+      const prev = previas.get(p.companiaId + "|" + p.periodo);
+      if (prev && !["preparada", "revisada", "rechazada"].includes(prev.estado)) { errores.push({ fila: p.extra.fila, errores: [`${p.compania} ${p.periodo} ya está ${prev.estado}: no se reemplaza.`] }); continue; }
+      if (prev) { db.reemplazarPaqueteDeclaracion(prev.id, { ...p, juez: undefined }, p.juez); creadas.push(prev.id); }
+      else { db.sincronizarDeclaraciones(null, [p]); creadas.push(db.declaraciones({ companiaId: p.companiaId, periodo: p.periodo, impuesto: "150" })[0].id); }
+      if (p.extra.ficha?.fuente !== "resumen" && !db.fichaIva(p.companiaId)) db.guardarFichaIva(p.companiaId, { compania: p.compania, fuente: "resumen" }, quien);
+    }
+    db.auditar(quien, "importar", "declaracion", null, { filas: filas.length, creadas: creadas.length });
+  }
+  return { filas: filas.length, validas: ok.length, creadas: creadas.length, errores, vista: ok.slice(0, 100).map(x => ({ fila: x.fila, compania: x.compania, periodo: x.periodo, enOdoo: x.enOdoo, ventas: r2(x.agregados.filter(a => a.uso === "sale").reduce((t, a) => t + a.base, 0)), compras: r2(x.agregados.filter(a => a.uso === "purchase").reduce((t, a) => t + a.base, 0)) })) };
+}
+
 // --- Lo que el plugin reporta después de dejar el borrador en el portal ---
 export function registrarCarga({ db, id, cuerpo, quien }) {
   const d = db.declaracion(id);
@@ -85,8 +198,9 @@ export function registrarCarga({ db, id, cuerpo, quien }) {
   if (d.desactualizada) return { error: "Las cifras cambiaron después de la última corrida: actualice la declaración antes de cargarla.", codigo: 409 };
   const campos = cuerpo.campos && typeof cuerpo.campos === "object" ? cuerpo.campos : {};
   const prellenado = cuerpo.prellenado && typeof cuerpo.prellenado === "object" ? cuerpo.prellenado : null;
-  const diferencias = comparar(d.paquete, campos);
-  const difPrellenado = prellenado ? comparar(d.paquete, prellenado) : null;
+  const toleranciaCredito = Number(cuerpo.toleranciaCredito) || 5;
+  const diferencias = comparar(d.paquete, campos, { toleranciaCredito });
+  const difPrellenado = prellenado ? comparar(d.paquete, prellenado, { toleranciaCredito }) : null;
   const faltan = d.paquete.casillas.filter(c => c.resultado || c.total).filter(c => !(c.id in campos)).map(c => c.id);
   const carga = { fecha: new Date().toISOString(), quien, campos, prellenado, diferencias, difPrellenado, faltan, capturas: Array.isArray(cuerpo.capturas) ? cuerpo.capturas.slice(0, 20) : [],
     borradorGuardado: cuerpo.borradorGuardado === true, notas: String(cuerpo.notas || "").slice(0, 1000), portal: cuerpo.portal || null };
@@ -100,6 +214,27 @@ export function registrarCarga({ db, id, cuerpo, quien }) {
   const nuevo = { ...j, observaciones: obs, semaforo: peor(semaforoDe(obs), j.ia ? j.ia.semaforo : "verde") };
   db.juzgarDeclaracion(id, nuevo, quien);
   return { ok: true, estado: "cargada", diferencias, difPrellenado, faltan, semaforo: nuevo.semaforo };
+}
+
+// --- Después de presentar: el número del acuse y lo que mostró el portal (saldo de la Cuenta Tributaria, retenciones, pago) ---
+// El saldo a favor es un CONTROL, no una casilla: lo que diga la Cuenta Tributaria se anota en la ficha
+// (libro de saldos) y se compara con lo que la Oficina esperaba; si no coincide, la declaración lo dice.
+export function registrarPresentacion({ db, id, cuerpo, quien }) {
+  const numero = String(cuerpo.numero || "").trim();
+  if (!numero) return { error: "Falta el número de la declaración que dio el portal.", codigo: 400 };
+  if (!db.presentarDeclaracion(id, { numero: numero.slice(0, 60), fecha: cuerpo.fecha || null }, quien)) return { error: "Solo se registra como presentada una declaración aprobada.", codigo: 409 };
+  const d = db.declaracion(id);
+  const num = k => (cuerpo[k] == null || cuerpo[k] === "" ? null : Number(String(cuerpo[k]).replace(/\./g, "").replace(",", ".")));
+  const detalle = { numero, fecha: cuerpo.fecha || new Date().toISOString(), quien, impuestoPeriodo: num("impuestoPeriodo"), saldoFavorPeriodo: num("saldoFavorPeriodo"), saldoCuentaTributaria: num("saldoCuentaTributaria"), retenciones: num("retenciones"), montoPagar: num("montoPagar"), montoPagado: num("montoPagado"), pagadoEn: cuerpo.pagadoEn || null, acuse: cuerpo.acuse || null, notas: String(cuerpo.notas || "").slice(0, 1000) };
+  const avisos = [];
+  const esperado = d.paquete.totales;
+  if (detalle.impuestoPeriodo != null && Math.abs(detalle.impuestoPeriodo - esperado.determinado) > 5) avisos.push(`El impuesto determinado del portal (₡${colones(detalle.impuestoPeriodo)}) no es el esperado (₡${colones(esperado.determinado)}).`);
+  if (detalle.saldoCuentaTributaria != null && Math.abs(detalle.saldoCuentaTributaria - esperado.favor) > 5) avisos.push(`El saldo a favor que muestra la Cuenta Tributaria (₡${colones(detalle.saldoCuentaTributaria)}) no es el del libro de saldos de la Oficina (₡${colones(esperado.favor)}): revisar saldos migrados, retenciones o pagos parciales.`);
+  if (detalle.retenciones) avisos.push(`Retenciones de tarjeta aplicadas por el portal: ₡${colones(detalle.retenciones)} (no están en Odoo; el pago final baja en ese monto).`);
+  detalle.avisos = avisos;
+  db.registrarPresentacionDetalle(id, detalle, quien);
+  if (avisos.length) { const j = d.juez || juezDeReglas(d.paquete); db.juzgarDeclaracion(id, { ...j, observaciones: [...(j.observaciones || []).filter(o => o.regla !== "presentacion"), ...avisos.map(t => ({ regla: "presentacion", nivel: "alto", texto: t }))] }, quien); }
+  return { ok: true, avisos, saldoRegistrado: detalle.saldoCuentaTributaria, siguiente: detalle.saldoCuentaTributaria == null ? "Anote también el saldo a favor que muestre la Cuenta Tributaria: es el control del saldo para el mes siguiente." : "El saldo quedó en la ficha del cliente para el periodo siguiente." };
 }
 
 // --- Notificación: un correo (borrador en Correos) con el resumen del periodo ---
@@ -124,7 +259,8 @@ export function resumen(d) {
   return { id: d.id, impuesto: d.impuesto, formulario: FORMULARIOS[d.impuesto]?.nombre || d.impuesto, compania: d.compania, companiaId: d.compania_id, periodo: d.periodo, estado: d.estado,
     semaforo: d.juez?.semaforo || null, observaciones: (d.juez?.observaciones || []).length, ia: Boolean(d.juez?.ia), totales: d.paquete.totales, porValidar: Boolean(d.paquete.porValidar),
     desactualizada: Boolean(d.desactualizada), carga: d.carga ? { fecha: d.carga.fecha, diferencias: d.carga.diferencias.length, difPrellenado: d.carga.difPrellenado ? d.carga.difPrellenado.length : null, borradorGuardado: d.carga.borradorGuardado } : null,
-    decidio: d.decidio, nota: d.nota, numero: d.numero_presentacion, presentadaEn: d.presentada_en, notificadaEn: d.notificada_en, actualizadaEn: d.actualizado_en || d.creado_en, decididoEn: d.decidido_en, creadoEn: d.creado_en };
+    decidio: d.decidio, nota: d.nota, numero: d.numero_presentacion, presentadaEn: d.presentada_en, notificadaEn: d.notificada_en, actualizadaEn: d.actualizado_en || d.creado_en, decididoEn: d.decidido_en, creadoEn: d.creado_en,
+    fuente: d.paquete.extra?.fuente || "odoo", nombreOvi: d.paquete.extra?.ficha?.nombreOvi || null, factor: d.paquete.totales.proporcion ?? null, tipoFactor: d.paquete.totales.tipoFactor || null, presentacion: d.presentacion || null };
 }
 
 // El flujo de un periodo, paso por paso y con quién lo hace: lo que la pestaña Hacienda muestra arriba

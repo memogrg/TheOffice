@@ -8,7 +8,7 @@ description: >
   the user's own browser session, reads every field back, and reports to the Oficina. It never
   clicks Presentar or Pagar.
 metadata:
-  version: "0.3.0"
+  version: "0.5.0"
 ---
 
 # Declarar IVA (formulario 150) en TRIBU-CR
@@ -22,6 +22,8 @@ clics de la persona.
 1. **Nunca** tocar «Presentar», «Enviar», «Firmar» ni «Pagar». Si un paso del portal solo ofrece
    presentar (sin guardar borrador), detenerse y avisar.
 2. **Nunca** cambiar una cifra del paquete. Lo que no calce se reporta; lo corrige la Oficina.
+   Se digitan **compras brutas**: la proporción la aplica el portal. Nunca escribir un crédito
+   rebajado, ni la proporción, ni el saldo a favor de meses anteriores (ver `references/casillas-150.md`).
 3. **Nunca** pedir, escribir ni guardar credenciales, códigos de seguridad ni la firma digital. Si
    el portal pide iniciar sesión o un código, pedirle a la persona que lo haga en el navegador y
    esperar.
@@ -43,11 +45,14 @@ clics de la persona.
 
 ## Por cada declaración
 
-1. Llamar `declaracion` con el id: ahí están las casillas (id, etiqueta, monto), el juez y los
-   ajustes. Leer `references/casillas-150.md` para saber a qué campo del portal va cada casilla.
+1. Llamar `declaracion` con el id: ahí están las casillas (id, etiqueta, monto), el juez, los
+   ajustes y la ficha del cliente (`paquete.extra.ficha`: nombre exacto en el portal, factor y su
+   tipo, cómo clasifica sus ventas sin IVA, particularidades). Si no hay ficha, llamar `ficha_iva`
+   y, si tampoco, pedirle a la persona el nombre exacto en el portal y guardarlo con
+   `guardar_ficha_iva`. Leer `references/casillas-150.md` para saber a qué campo del portal va cada casilla.
 2. En el portal, ir a Declaraciones → pestaña **Pendientes** → la fila «150 - Impuesto al valor
    agregado» del periodo (AAAAMM) → **Realizar**. Elegir la compañía por cédula, no por nombre
-   parecido. Si el periodo no está en Pendientes (ya está en **Realizadas**), no crear otra ni tocar
+   parecido: la razón social es `nombreOvi` de la ficha (si no hay, la de Odoo). Si el periodo no está en Pendientes (ya está en **Realizadas**), no crear otra ni tocar
    **Rectificar** (el botón de cada fila de Realizadas abre «¿Está seguro de que quiere rectificar…?»:
    Cancelar): avisar y reportar. El formulario tiene cinco secciones que se recorren con «Siguiente»
    y acordeones por tarifa que hay que abrir; está en `references/casillas-150.md`.
@@ -68,8 +73,13 @@ clics de la persona.
 - La aprobación se hace en la **Oficina → pestaña Hacienda**, con el nombre de la persona. El plugin
   no aprueba.
 - Cuando la persona toque **Presentar** en el portal, leer el número de declaración del acuse y
-  llamar `registrar_presentacion` con el id y ese número. Si la Oficina responde que no está
-  aprobada, no insistir: avisar.
+  llamar `registrar_presentacion` con el id, ese número y lo que mostró el portal: impuesto del
+  periodo, saldo a favor que quedó en la **Cuenta Tributaria**, retenciones de tarjeta y lo pagado.
+  Ese saldo es el libro de saldos del cliente para el mes siguiente. Si la Oficina responde que no
+  está aprobada, no insistir: avisar.
+- **Diciembre** (se presenta en enero) agrega la Sección III, liquidación anual de la
+  proporcionalidad: la Oficina no la prepara todavía; esa declaración la hace el contador a mano y
+  el plugin solo registra el número y el saldo.
 
 ## Al terminar
 

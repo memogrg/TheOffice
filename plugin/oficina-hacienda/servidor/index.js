@@ -15,7 +15,7 @@ import { readFileSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-const VERSION = "0.4.1";
+const VERSION = "0.5.0";
 const RUTA_CONFIG = join(homedir(), "oficina-hacienda.json");
 function leerConfig() {
   try { return existsSync(RUTA_CONFIG) ? JSON.parse(readFileSync(RUTA_CONFIG, "utf8")) : {}; } catch { return {}; }
@@ -41,14 +41,18 @@ async function oficina(ruta, cuerpo) {
 }
 
 const HERRAMIENTAS = [
-  { name: "declaraciones_pendientes", description: "Declaraciones que la Oficina ya preparó y que se pueden llevar al portal: pendientes, con el juez en verde o amarillo y cifras al día. Devuelve id, compañía, periodo, totales y las casillas (id, etiqueta, monto). Filtra por periodo (AAAA-MM) e impuesto (150 por omisión).",
-    inputSchema: { type: "object", properties: { periodo: { type: "string" }, impuesto: { type: "string", enum: ["150", "270", "102"] } } } },
+  { name: "declaraciones_pendientes", description: "Declaraciones que la Oficina ya preparó y que se pueden llevar al portal: pendientes, con el juez en verde o amarillo y cifras al día. Devuelve id, compañía, nombre exacto en el portal (nombreOvi, de la ficha), fuente (odoo o resumen subido), periodo, totales y las casillas (id, etiqueta, monto). Filtra por periodo (AAAA-MM), impuesto (150 por omisión) y compania (id): con 60 pendientes la respuesta es grande, pedir por compañía cuando se trabaja una a la vez.",
+    inputSchema: { type: "object", properties: { periodo: { type: "string" }, impuesto: { type: "string", enum: ["150", "270", "102"] }, compania: { type: "integer" } } } },
   { name: "declaracion", description: "Una declaración completa por id: casillas con su rastro, juez, ajustes, estado y lo que ya se cargó en el portal.",
     inputSchema: { type: "object", properties: { id: { type: "integer" } }, required: ["id"] } },
   { name: "registrar_carga", description: "Reporta a la Oficina lo que quedó en el portal después de llenar el borrador: campos = { casillaId: valor leído del portal }, prellenado = { casillaId: valor que Hacienda traía } (opcional), capturas = nombres de archivo, borradorGuardado = true solo si el portal confirmó el guardado, notas. La Oficina compara contra el paquete y baja el semáforo si algo no calza. Nunca presenta.",
     inputSchema: { type: "object", properties: { id: { type: "integer" }, campos: { type: "object" }, prellenado: { type: "object" }, capturas: { type: "array", items: { type: "string" } }, borradorGuardado: { type: "boolean" }, notas: { type: "string" }, portal: { type: "string", description: "URL o pantalla del portal donde quedó el borrador" } }, required: ["id", "campos", "borradorGuardado"] } },
-  { name: "registrar_presentacion", description: "Después de que la PERSONA tocó Presentar en el portal: registra el número de la declaración que dio TRIBU-CR. Solo funciona si la declaración está aprobada en la Oficina.",
-    inputSchema: { type: "object", properties: { id: { type: "integer" }, numero: { type: "string" }, fecha: { type: "string", description: "ISO, opcional" } }, required: ["id", "numero"] } },
+  { name: "registrar_presentacion", description: "Después de que la PERSONA tocó Presentar en el portal: registra el número de la declaración que dio TRIBU-CR y lo que mostró el portal: impuestoPeriodo (impuesto determinado o saldo a favor del periodo), saldoCuentaTributaria (el saldo a favor que queda en la Cuenta Tributaria: es el control del saldo para el mes siguiente y pasa a la ficha del cliente), retenciones (de tarjeta, prellenadas por los bancos), montoPagar, montoPagado y pagadoEn. Lo que no calce con lo esperado queda avisado en la declaración. Solo funciona si la declaración está aprobada en la Oficina.",
+    inputSchema: { type: "object", properties: { id: { type: "integer" }, numero: { type: "string" }, fecha: { type: "string", description: "ISO, opcional" }, impuestoPeriodo: { type: "number" }, saldoFavorPeriodo: { type: "number" }, saldoCuentaTributaria: { type: "number" }, retenciones: { type: "number" }, montoPagar: { type: "number" }, montoPagado: { type: "number" }, pagadoEn: { type: "string" }, acuse: { type: "string", description: "nombre del archivo del acuse" }, notas: { type: "string" } }, required: ["id", "numero"] } },
+  { name: "ficha_iva", description: "La ficha de IVA de un cliente (o de todos, sin compania): nombre exacto en el portal, fuente (odoo o resumen), factor de crédito fijado por el contador con su tipo (prorrata, tarifa reducida, pleno) y año, cómo clasifica sus ventas sin IVA (exentas / no sujetas con o sin derecho a crédito), particularidades, saldo a favor vigente en la Cuenta Tributaria y cuándo se confirmó; más el factor que la Oficina calculó con las ventas del año anterior y, en diciembre, el del año siguiente. Leerla antes de cargar una declaración.",
+    inputSchema: { type: "object", properties: { compania: { type: "integer" } } } },
+  { name: "guardar_ficha_iva", description: "Guarda o actualiza la ficha de IVA de un cliente en la Oficina (no toca Odoo ni el portal): nombre_ovi, factor (0–100, vacío = se calcula), factor_tipo, factor_anio, ventas_sin_iva ({ex: con|sin, '0sd': con|sin}), saldo_favor con saldo_confirmado_en (AAAA-MM) y saldo_fuente, particularidades, notas. Solo con datos que la persona dictó o que se leyeron del portal; las declaraciones abiertas del cliente se recalculan.",
+    inputSchema: { type: "object", properties: { compania: { type: "integer" }, nombre_ovi: { type: "string" }, factor: { type: ["number", "null"] }, factor_tipo: { type: "string", enum: ["prorrata", "tarifa reducida", "pleno", "prorrata y tarifa reducida"] }, factor_anio: { type: "string" }, ventas_sin_iva: { type: "object" }, saldo_favor: { type: "number" }, saldo_confirmado_en: { type: "string" }, saldo_fuente: { type: "string" }, particularidades: { type: "object" }, notas: { type: "string" } }, required: ["compania"] } },
   { name: "estado_oficina", description: "Comprueba que la Oficina responde y con qué inquilino y periodo trabaja. Trae además la salud de Odoo, las conexiones (Odoo, API de Claude, correo, plugin), el último fallo del programador y el resumen de la última corrida de cada agente.", inputSchema: { type: "object", properties: {} } },
   { name: "hallazgos", description: "Lo que encontró la última corrida de un agente de la Oficina, sin volver a correrlo: diagnostico (por qué fallan los correos del buzón), recurrentes (servicios que faltaron, montos anormales, gasto registrado dos veces), bancos (conciliaciones atrasadas), documentos (notas de crédito sin ligar, consecutivos), cierre (cuentas puente, IVA del mes), estados (balance y resultados), cambiario, diferidos, depreciacion, cartera (antigüedad, morosos), datos (contactos), extractos, hacienda (declaraciones del periodo), controles (candados, asientos tardíos, salarios, ±15 %, ventas sin costo, capitalización). Devuelve alertas, totales y las listas principales recortadas; con compania (id) filtra las listas a esa compañía.",
     inputSchema: { type: "object", properties: { agente: { type: "string", enum: ["diagnostico", "recurrentes", "bancos", "documentos", "cierre", "estados", "cambiario", "diferidos", "depreciacion", "cartera", "datos", "extractos", "hacienda", "controles"] }, compania: { type: "integer" }, maximo: { type: "integer", description: "filas por lista (20 por omisión)" } }, required: ["agente"] } },
@@ -75,10 +79,12 @@ function recortar(r, { compania = null, maximo = 20 } = {}) {
 
 async function ejecutar(nombre, args = {}) {
   switch (nombre) {
-    case "declaraciones_pendientes": { const q = new URLSearchParams(); if (args.periodo) q.set("periodo", args.periodo); q.set("impuesto", args.impuesto || "150"); return oficina(`/api/hacienda/pendientes?${q}`); }
+    case "declaraciones_pendientes": { const q = new URLSearchParams(); if (args.periodo) q.set("periodo", args.periodo); q.set("impuesto", args.impuesto || "150"); if (args.compania) q.set("compania", String(args.compania)); return oficina(`/api/hacienda/pendientes?${q}`); }
     case "declaracion": return oficina(`/api/hacienda/${Number(args.id)}`);
     case "registrar_carga": return oficina(`/api/hacienda/${Number(args.id)}/cargada`, { campos: args.campos || {}, prellenado: args.prellenado, capturas: args.capturas || [], borradorGuardado: args.borradorGuardado === true, notas: args.notas || "", portal: args.portal || null });
-    case "registrar_presentacion": return oficina(`/api/hacienda/${Number(args.id)}/presentada`, { numero: args.numero, fecha: args.fecha || null });
+    case "registrar_presentacion": { const { id, ...resto } = args; return oficina(`/api/hacienda/${Number(id)}/presentada`, { ...resto, fecha: args.fecha || null }); }
+    case "ficha_iva": return args.compania ? oficina(`/api/hacienda/fichas/${Number(args.compania)}`).catch(e => ({ ficha: null, nota: e.message })) : oficina("/api/hacienda/fichas");
+    case "guardar_ficha_iva": { const { compania, ...datos } = args; return oficina(`/api/hacienda/fichas/${Number(compania)}`, datos); }
     case "estado_oficina": {
       const e = await oficina("/api/estado"); const h = await oficina("/api/hacienda");
       const conexiones = await oficina("/api/conexiones").catch(() => null);

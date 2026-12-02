@@ -9,6 +9,15 @@ etiqueta manda si cambian.
 
 Lo que el portal **calcula solo** no se escribe: se relee y se incluye en `campos`.
 
+**Tres reglas de la firma que mandan sobre todo lo demás** (propuesta de Victor, 30 nov 2026):
+1. A la OVi se le dan **compras brutas** por tarifa. La proporción (prorrata o tarifa reducida) la
+   aplica el portal con las ventas del año anterior; **nunca se digita un crédito ya rebajado**. El
+   `cf` del paquete es el crédito que la Oficina **espera** que el portal calcule: se compara, no se escribe.
+2. El **saldo a favor** de meses anteriores **no se digita**: la Cuenta Tributaria lo aplica al
+   presentar. La Oficina lo lleva como control en la ficha del cliente (libro de saldos).
+3. El **Elemento-934** («Total crédito fiscal para el IVA») es el crédito generado por las compras
+   del periodo, lo calcula el portal, y debe coincidir con `cf`; nunca incluye saldos anteriores.
+
 ## 1. Ventas generales
 
 Por tarifa, un acordeón «Tarifa X%» con dos campos: **Total ventas a X%** (se escribe) y **Monto
@@ -63,9 +72,10 @@ gasto** (#937).
 
 | Casilla | Campo del portal |
 | --- | --- |
-| `prop` | Tarifa de IVA aplicada, en **cada** tarifa con compras (el mismo porcentaje en todas; 100 si no hay prorrata) |
-| `sna` | No tiene campo propio: el IVA no acreditable baja la «Tarifa de IVA aplicada». Si `sna` > 0, detenerse y consultar |
-| `cf` | Suma de «Crédito fiscal por compras al X%»: releer |
+| `prop` | **No se escribe.** Es el factor que la Oficina espera (según la ficha del cliente o las ventas del año anterior). Releer la «Tarifa de IVA aplicada» de cada tarifa con compras e incluirla en `campos` como `prop` (en %, la del 13 % ÷ 13 × 100 si hay varias) para que la Oficina compare |
+| `sna` | No tiene campo propio: el IVA no acreditable no se digita como compra con IVA. Si `sna` > 0, anotarlo en `notas` |
+| `cf` | Suma de «Crédito fiscal por compras al X%» = **Elemento-934** en la sección 5: releer; se compara con tolerancia de ₡5 |
+| `gu` | Suma de «Importe de gasto para utilidades»: releer |
 
 **Ojo**: en un periodo **sin ventas**, el portal pone la tarifa aplicada en 0 y manda todo el IVA
 soportado a gasto para utilidades, salvo que en la sección 5 se marque «requiero usar créditos».
@@ -83,8 +93,19 @@ soportado a gasto para utilidades, salvo que en la sección 5 se marque «requie
 | Devolución del IVA por servicios de salud privada pagados con tarjeta (#761) | No se escribe |
 | Impuesto determinado / Saldo a favor | = `det` / `favor`. Releer; es lo que se compara con la Oficina |
 
-**No hay campo de saldo a favor del periodo anterior** (`saf`) en el formulario: la compensación
-se maneja aparte (cuenta tributaria / pago). Si `saf` > 0, anotarlo en `notas` y no escribirlo.
+**No hay campo de saldo a favor del periodo anterior** (`saf`) en el formulario: la Cuenta Tributaria
+lo aplica al presentar. `saf`, `pagar` y `favor` del paquete son **control**: no se escriben. Después
+de que la persona presente, leer en la Cuenta Tributaria el saldo a favor que quedó y pasarlo en
+`registrar_presentacion` (`saldoCuentaTributaria`), junto con el impuesto del periodo, las
+retenciones de tarjeta y lo pagado: así la Oficina mantiene el libro de saldos del cliente.
+
+## Modo comparación (piloto en paralelo)
+
+Mientras el equipo siga declarando a mano, el plugin puede **comparar sin escribir**: abrir en
+Declaraciones → Realizadas la declaración presentada del periodo → fila → **Consultar declaración**,
+recorrer las cinco secciones abriendo los acordeones, releer cada campo y llamar `registrar_carga` con
+`borradorGuardado: false`, los `campos` leídos y `notas: "comparación piloto: declaración presentada N.º …"`.
+La Oficina marca las diferencias igual que en una carga real; nadie aprueba nada.
 
 ## Reglas de llenado
 

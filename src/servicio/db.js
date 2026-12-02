@@ -491,11 +491,65 @@ export class BaseDeDatos {
       notificada_en TEXT,
       creado_en   TEXT NOT NULL, actualizado_en TEXT
     )`);
+    try { this.db.exec("ALTER TABLE declaraciones ADD COLUMN presentacion TEXT"); } catch { /* ya existe */ }   // JSON: lo que dijo el portal al presentar (saldo de la Cuenta Tributaria, retenciones, pago)
+    // La ficha de IVA de cada cliente: lo que no sale de Odoo y vale todo el año (factor y su tipo, cómo
+    // clasifica sus ventas sin IVA, particularidades, el nombre exacto en el portal) y el libro de saldos
+    // (saldo a favor vigente en la Cuenta Tributaria y cuándo se confirmó). Los clientes que no están en
+    // Odoo (carril alterno) viven aquí con un id ≥ 900000.
+    this.db.exec(`CREATE TABLE IF NOT EXISTS fichas_iva (
+      compania_id INTEGER PRIMARY KEY,
+      compania    TEXT NOT NULL,
+      nombre_ovi  TEXT,                   -- razón social exacta como aparece en TRIBU-CR
+      fuente      TEXT NOT NULL DEFAULT 'odoo',   -- odoo | resumen (carril alterno)
+      factor      REAL,                   -- % de crédito fijado por el contador (null = se calcula como el portal)
+      factor_tipo TEXT,                   -- prorrata | tarifa reducida | pleno
+      factor_anio TEXT,                   -- año con cuyas ventas se calculó
+      ventas_sin_iva TEXT,                -- JSON { ex: "con"|"sin", "0sd": ..., "0cd": ... }: derecho a crédito de cada clase de venta sin IVA
+      particularidades TEXT,              -- JSON { pagoDiferido, autorepercusion, sucursales, devolucionSalud, sinAsignar, notas }
+      saldo_favor REAL NOT NULL DEFAULT 0,
+      saldo_confirmado_en TEXT, saldo_fuente TEXT,
+      notas       TEXT,
+      actualizado_por TEXT, actualizado_en TEXT
+    )`);
+  }
+  fichaIva(companiaId) { const f = this.uno("SELECT * FROM fichas_iva WHERE compania_id=?", companiaId); return f ? this.#filaFicha(f) : null; }
+  fichasIva() { return this.todos("SELECT * FROM fichas_iva ORDER BY compania").map(f => this.#filaFicha(f)); }
+  #filaFicha(f) { const j = k => (f[k] ? JSON.parse(f[k]) : null); return { ...f, ventas_sin_iva: j("ventas_sin_iva") || {}, particularidades: j("particularidades") || {} }; }
+  guardarFichaIva(companiaId, d, quien) {
+    const prev = this.fichaIva(companiaId) || {};
+    const v = (k, def = null) => (d[k] !== undefined ? d[k] : prev[k] ?? def);
+    this.correr(`INSERT INTO fichas_iva (compania_id, compania, nombre_ovi, fuente, factor, factor_tipo, factor_anio, ventas_sin_iva, particularidades, saldo_favor, saldo_confirmado_en, saldo_fuente, notas, actualizado_por, actualizado_en)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(compania_id) DO UPDATE SET compania=excluded.compania, nombre_ovi=excluded.nombre_ovi, fuente=excluded.fuente, factor=excluded.factor, factor_tipo=excluded.factor_tipo, factor_anio=excluded.factor_anio,
+      ventas_sin_iva=excluded.ventas_sin_iva, particularidades=excluded.particularidades, saldo_favor=excluded.saldo_favor, saldo_confirmado_en=excluded.saldo_confirmado_en, saldo_fuente=excluded.saldo_fuente, notas=excluded.notas, actualizado_por=excluded.actualizado_por, actualizado_en=excluded.actualizado_en`,
+      companiaId, v("compania", String(companiaId)), v("nombre_ovi"), v("fuente", "odoo"), v("factor"), v("factor_tipo"), v("factor_anio"), JSON.stringify(v("ventas_sin_iva", {})), JSON.stringify(v("particularidades", {})),
+      Number(v("saldo_favor", 0)) || 0, v("saldo_confirmado_en"), v("saldo_fuente"), v("notas"), quien, this.#ahora());
+    this.auditar(quien, "ficha", "ficha_iva", companiaId, { factor: v("factor"), saldo_favor: v("saldo_favor", 0) });
+    return this.fichaIva(companiaId);
+  }
+  // Un cliente que no está en Odoo (carril alterno): se le da un id propio y una ficha con fuente 'resumen'.
+  clienteExterno(nombre, quien) {
+    const n = String(nombre || "").trim();
+    const prev = this.uno("SELECT compania_id FROM fichas_iva WHERE lower(compania)=lower(?) AND fuente='resumen'", n);
+    if (prev) return prev.compania_id;
+    const max = this.uno("SELECT MAX(compania_id) m FROM fichas_iva WHERE compania_id >= 900000");
+    const id = Math.max(900000, (max?.m || 0) + 1);
+    this.guardarFichaIva(id, { compania: n, fuente: "resumen" }, quien);
+    return id;
+  }
+  // Lo que el portal dijo al presentar (y lo que se pagó): se guarda con la declaración y actualiza el
+  // libro de saldos de la ficha, que es el control del saldo a favor (nunca una casilla).
+  registrarPresentacionDetalle(id, detalle, quien) {
+    const d = this.#filaDeclaracion(this.uno("SELECT * FROM declaraciones WHERE id=?", id));
+    if (!d) return false;
+    this.correr("UPDATE declaraciones SET presentacion=?, actualizado_en=? WHERE id=?", JSON.stringify(detalle), this.#ahora(), id);
+    if (detalle.saldoCuentaTributaria != null && Number.isFinite(Number(detalle.saldoCuentaTributaria)))
+      this.guardarFichaIva(d.compania_id, { compania: d.compania, saldo_favor: Number(detalle.saldoCuentaTributaria), saldo_confirmado_en: d.periodo, saldo_fuente: `Cuenta Tributaria tras presentar ${d.periodo} (${quien})` }, quien);
+    return true;
   }
   #filaDeclaracion(d) {
     if (!d) return null;
     const j = k => (d[k] ? JSON.parse(d[k]) : null);
-    return { ...d, paquete: j("paquete"), juez: j("juez"), ajustes: j("ajustes"), carga: j("carga"), paquete_nuevo: j("paquete_nuevo") };
+    return { ...d, paquete: j("paquete"), juez: j("juez"), ajustes: j("ajustes"), carga: j("carga"), paquete_nuevo: j("paquete_nuevo"), presentacion: j("presentacion") };
   }
   // Lo que el agente armó. Las preparadas/revisadas se reemplazan; las que ya se cargaron o aprobaron se
   // marcan desactualizadas si las cifras cambiaron (la persona decide).
@@ -508,6 +562,7 @@ export class BaseDeDatos {
         const clave = `${p.impuesto}|${p.companiaId}|${p.periodo}`;
         const { juez, ...paquete } = p;
         const v = this.uno("SELECT id, estado, paquete FROM declaraciones WHERE clave=?", clave);
+        if (v && (JSON.parse(v.paquete).extra || {}).fuente === "resumen") continue;   // la subió una persona (carril alterno): Odoo no la pisa
         if (!v) {
           this.correr("INSERT INTO declaraciones (clave, impuesto, compania_id, compania, periodo, corrida_id, paquete, juez, creado_en) VALUES (?,?,?,?,?,?,?,?,?)",
             clave, p.impuesto, p.companiaId, p.compania, p.periodo, corridaId, JSON.stringify(paquete), JSON.stringify(juez), ahora);

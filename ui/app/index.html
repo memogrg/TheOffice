@@ -1125,8 +1125,51 @@ V.hacienda = function(){
   return '<section><h2>Declaraciones de Hacienda (TRIBU-CR)</h2><div class="aviso">El agente <b>Hacienda</b> prepara por compañía el <b>IVA mensual (formulario 150)</b> casilla por casilla desde Odoo, la <b>informativa 270</b> (compras sin comprobante) y el acumulado de <b>renta (102)</b>. Cada una pasa por el <b>juez de reglas</b> y, si se pide, por el <b>juez de IA</b>: marcan, no cambian cifras. El plugin «Oficina Hacienda» la deja como <b>borrador en el portal</b> y relee cada casilla; aquí se compara, se <b>aprueba</b> con nombre y, después del clic de presentar (siempre de una persona), se registra el número. Nada de esto escribe en Odoo ni presenta por sí solo.</div>'+
     '<div class="fila"><select id="hzPeriodo"></select><select id="hzImp"><option value="">todos los formularios</option><option value="150">150 · IVA</option><option value="270">270 · informativa</option><option value="102">102 · renta</option></select>'+
     '<button class="b gh" id="hzIr">Ver</button><span style="flex:1"></span><button class="b gh" data-correr="hacienda">Preparar ahora</button><button class="b gh" id="hzNotificar">Notificar el resumen</button></div>'+
-    '<div id="hzParam" class="sub"></div><div id="hzFlujo"></div><div id="hzTabla">Cargando…</div></section><section id="hzDetalle" hidden></section>'+panelPlugin();
+    '<div id="hzParam" class="sub"></div><div id="hzFlujo"></div><div id="hzTabla">Cargando…</div></section><section id="hzDetalle" hidden></section>'+panelFichas()+panelResumen()+panelPlugin();
 };
+// La ficha de IVA por cliente: lo que no sale de Odoo y vale todo el año (factor y su tipo, ventas sin IVA con o sin derecho,
+// nombre exacto en el portal, particularidades) y el libro de saldos (saldo a favor en la Cuenta Tributaria y cuándo se confirmó).
+function panelFichas(){
+  return '<section><h2>Ficha de IVA por cliente y libro de saldos</h2>'+
+    '<div class="aviso">Reemplaza el libro de Excel de cada cliente. El <b>factor</b> vacío = la Oficina calcula el crédito como lo hace el portal (ventas del año anterior; la menor tarifa entre compra y venta). Un factor fijado por el contador manda sobre ese cálculo. '+
+    'El <b>saldo a favor</b> es un control contra la Cuenta Tributaria: nunca se digita en el formulario; se actualiza al registrar la presentación con lo que mostró el portal. En diciembre la Oficina calcula el factor del año siguiente y lo deja aquí para revisarlo.</div>'+
+    '<form class="fila" id="fiForm"><select id="fiCia" required><option value="">compañía…</option>'+opcionesCia()+'</select>'+
+    '<input class="f" id="fiOvi" placeholder="nombre exacto en TRIBU-CR" style="flex:1;min-width:200px"><input class="f" id="fiFactor" placeholder="factor % (vacío = calcula)" style="width:170px"><select id="fiTipo"><option value="">tipo de factor…</option><option value="prorrata">prorrata</option><option value="tarifa reducida">tarifa reducida</option><option value="pleno">pleno (100 %)</option><option value="prorrata y tarifa reducida">prorrata y tarifa reducida</option></select>'+
+    '<input class="f" id="fiAnio" placeholder="año del factor" style="width:120px"><select id="fiEx"><option value="">exentas: según tarifa</option><option value="con">exentas con derecho a crédito</option><option value="sin">exentas sin derecho</option></select><select id="fi0sd"><option value="">no sujetas: según tarifa</option><option value="con">no sujetas con derecho</option><option value="sin">no sujetas sin derecho</option></select>'+
+    '<input class="f" id="fiSaldo" placeholder="saldo a favor ₡" style="width:140px"><input class="f" id="fiSaldoMes" type="month" title="confirmado a (periodo)"><input class="f" id="fiNotas" placeholder="particularidades (pago diferido, autorepercusión, sucursales, salud…)" style="flex:1;min-width:220px">'+
+    '<button class="b" type="submit">Guardar ficha</button></form><div id="fiTabla">Cargando…</div></section>';
+}
+// Carril alterno: los clientes que no salen de Odoo entran por un resumen CSV (una fila por compañía y periodo).
+function panelResumen(){
+  return '<section><h2>Carril alterno: subir un resumen de IVA</h2>'+
+    '<div class="aviso">Para los clientes que no están en Odoo (o cuyo mes no está en Odoo). Un <b>CSV</b> con una fila por compañía y periodo: <span class="mono">compania; periodo; ventas_13; ventas_4; ventas_2; ventas_1; ventas_05; ventas_0cd; ventas_exentas; ventas_0sd; ventas_exoneradas; compras_13; compras_4; compras_2; compras_1; compras_05; compras_exentas; compras_exoneradas</span> (bases en colones; el IVA se calcula con la tarifa, o venga en <span class="mono">iva_ventas_13</span>…). '+
+    'La declaración que sale es igual a la del agente: pasa por el juez, el plugin y la aprobación. Si la compañía está en Odoo se usa su id; si no, se crea como cliente externo. Una corrida de Odoo no pisa lo subido.</div>'+
+    '<div class="fila"><input type="file" id="rsArchivo" accept=".csv,text/csv,text/plain"><input class="f" id="rsPeriodo" type="month" title="periodo si el archivo no lo trae"><button class="b gh" id="rsProbar">Revisar el archivo</button><button class="b" id="rsImportar">Importar</button></div><div id="rsImport"></div></section>';
+}
+function cargarFichas(){ api("/api/hacienda/fichas").then(pintarFichas).catch(function(e){ var el=$("#fiTabla"); if(el) el.innerHTML='<div class="sub">'+esc(e.message)+'</div>'; }); }
+function pintarFichas(lista){
+  var el=$("#fiTabla"); if(!el) return; S.fichas=lista;
+  if(!lista.length){ el.innerHTML='<div class="sub">Sin fichas todavía: elija una compañía arriba y guarde la primera.</div>'; return; }
+  el.innerHTML=tabla(["Compañía","En el portal","Factor (ficha)","Calculado por la Oficina","Factor año siguiente",{t:"Saldo a favor",n:1},"Confirmado",""], lista.map(function(x){ var f=x.ficha||{}, c=x.calculado, fs=x.factorSiguiente;
+    return [esc(x.compania)+(f.fuente==="resumen"?' <span class="est neutro">resumen</span>':''), '<span class="sub">'+esc(f.nombre_ovi||"—")+'</span>',
+      f.factor!=null?'<b>'+n(f.factor)+' %</b><div class="sub">'+esc(f.factor_tipo||"")+(f.factor_anio?' · '+esc(f.factor_anio):'')+'</div>':'<span class="sub">se calcula</span>',
+      c?n(c.factor)+' %<div class="sub">'+esc(c.tipo||"")+(c.fuente?' · '+esc(c.fuente):'')+' · '+esc(c.periodo)+'</div>':'<span class="sub">—</span>',
+      fs?'<b>'+n(fs.factor)+' %</b><div class="sub">'+esc(fs.tipo)+' para '+esc(fs.anio)+(fs.factor>100||fs.factor<0?' <span class="est critico">revisar</span>':'')+'</div>':'<span class="sub">—</span>',
+      f.saldo_favor!=null?mon(f.saldo_favor):'—', '<span class="sub">'+esc(f.saldo_confirmado_en||"—")+(f.saldo_fuente?'<br>'+esc(f.saldo_fuente):'')+'</span>',
+      '<a href="#" data-editar-ficha="'+x.companiaId+'">editar</a>']; }));
+}
+function importarResumen(probar){
+  var f=$("#rsArchivo").files[0]; if(!f) return msg("Elija el archivo CSV.", true);
+  var rd=new FileReader(); rd.onload=function(){
+    msg(probar?"Revisando…":"Importando…");
+    api("/api/hacienda/importar",{texto:rd.result, probar:probar, periodo:$("#rsPeriodo").value||null}).then(function(j){
+      $("#rsImport").innerHTML='<div class="aviso">'+j.filas+' filas: <b>'+j.validas+' válidas</b>'+(probar?' (no se guardó nada; pulse Importar)':', '+j.creadas+' declaraciones preparadas')+(j.errores.length?', <b style="color:var(--critico)">'+j.errores.length+' con error</b>':'')+'.</div>'+
+        (j.errores.length?tabla(["Fila","Qué falta"], j.errores.map(function(e){ return [n(e.fila), '<span class="sub">'+esc(e.errores.join(" "))+'</span>']; })):'')+
+        (j.vista.length?tabla(["Fila","Compañía","Periodo","Fuente",{t:"Ventas",n:1},{t:"Compras",n:1}], j.vista.map(function(v){ return [n(v.fila), esc(v.compania), esc(v.periodo), v.enOdoo?'<span class="est ok">en Odoo</span>':'<span class="est neutro">externo</span>', mon(v.ventas), mon(v.compras)]; })):'');
+      msg(probar?"Revisión lista.":"Importado."); if(!probar){ cargarHacienda(); cargarFichas(); }
+    }).catch(function(e){ msg(e.message,true); });
+  }; rd.readAsText(f);
+}
 // El plugin «Oficina Hacienda»: estado (verde si se conectó hace poco), descarga y cómo instalarlo.
 function panelPlugin(){
   var pl=(S.estado&&S.estado.plugin)||{}, v=pl.visto, min=v?Math.round((Date.now()-new Date(v.cuando).getTime())/60000):null;
@@ -1142,7 +1185,7 @@ function panelPlugin(){
     '5. <b>Comprobar</b>: en Cowork escriba «revisá el estado de la Oficina». Si responde con el inquilino y el periodo, el chip de arriba se pone <span class="est ok">verde</span> en menos de un minuto (recargue esta pestaña). En la lista de plugins de Cowork, el servidor <span class="mono">oficina</span> también aparece conectado.<br>'+
     'Cada mes: «llevá al portal las declaraciones pendientes de IASIMA». El plugin carga el borrador, relee las casillas y lo reporta aquí; usted aprueba, usted presenta.</div></section>';
 }
-function cargarHacienda(){ var per=$("#hzPeriodo"), imp=$("#hzImp"); api("/api/hacienda?periodo="+encodeURIComponent(per&&per.value||"")+"&impuesto="+(imp?imp.value:"")).then(pintarHacienda).catch(function(e){ msg(e.message,true); }); }
+function cargarHacienda(){ var per=$("#hzPeriodo"), imp=$("#hzImp"); api("/api/hacienda?periodo="+encodeURIComponent(per&&per.value||"")+"&impuesto="+(imp?imp.value:"")).then(pintarHacienda).catch(function(e){ msg(e.message,true); }); cargarFichas(); }
 function pintarHacienda(j){
   var el=$("#hzTabla"); if(!el) return; S.hacienda=j;
   var per=$("#hzPeriodo"); if(per && per.options.length!==j.periodos.length){ per.innerHTML=j.periodos.map(function(p){ return '<option value="'+esc(p)+'"'+(p===j.periodo?' selected':'')+'>'+esc(p)+'</option>'; }).join("") || '<option value="">sin periodos</option>'; }
@@ -1170,7 +1213,7 @@ function verDeclaracion(id){
     var s=SEM[d.semaforo]||["—","neutro"], e=EST_DECL[d.estado]||[d.estado,"neutro"], p=d.paquete, x=p.extra||{};
     var secciones={ventas:"Ventas",debito:"IVA cobrado (débito)",compras:"Compras",credito:"IVA pagado y crédito fiscal",determinacion:"Determinación",ingresos:"Ingresos",costos:"Costos",gastos:"Gastos"};
     var filas=p.casillas.map(function(c){ var r=c.rastro||[]; return ['<span class="sub">'+esc(secciones[c.seccion]||c.seccion)+'</span>', (c.total||c.resultado?'<b>':'')+esc(c.etiqueta)+(c.total||c.resultado?'</b>':'')+(c.porValidar?' <span class="est alto">por validar</span>':'')+(c.informativo?' <span class="est info">informativo</span>':c.exonerado?' <span class="est info">exoneración</span>':'')+(c.nota?'<div class="sub">'+esc(c.nota)+'</div>':''),
-      '<span class="mono'+(c.resultado?'" style="font-weight:700':'')+'">'+(c.porcentaje?n(c.monto)+' %':n(c.monto))+'</span>'+(c.id==="prop"&&!c.confirmada?'<div class="sub">calculada del mes: '+n(c.calculada)+' %</div>':c.id==="prop"?'<div class="sub">confirmada</div>':'')+(c.fuente?'<div class="sub">'+esc(c.fuente)+'</div>':''),
+      '<span class="mono'+(c.resultado?'" style="font-weight:700':'')+'">'+(c.porcentaje?n(c.monto)+' %':n(c.monto))+'</span>'+(c.id==="prop"?'<div class="sub">'+esc(c.tipo||"")+(c.confirmada?' · fijado':' · del mes: '+n(c.calculada)+' %')+'</div>':'')+(c.fuente?'<div class="sub">'+esc(c.fuente)+'</div>':'')+(c.informativo&&c.id!=="prop"?'<div class="sub">control: no se digita</div>':''),
       r.length?'<details><summary class="sub" style="cursor:pointer">'+r.length+' fuente'+(r.length===1?'':'s')+'</summary>'+r.slice(0,20).map(function(f){ return '<div class="sub">'+esc(f.impuesto||f.cuenta)+(f.base!=null?': base '+n(f.base)+' · IVA '+n(f.impuesto_monto):': '+n(f.monto))+(f.documentos?' · '+n(f.documentos)+' doc.':'')+(f.exonerado?' · exonerado '+n(f.exonerado)+' ('+n(f.documentos_exonerados)+' doc.)':'')+'</div>'; }).join("")+'</details>':'']; });
     var acciones='';
     if(["preparada","revisada","cargada"].indexOf(d.estado)>=0){
@@ -1179,7 +1222,7 @@ function verDeclaracion(id){
       else acciones+='<button class="b" id="hzAprobar">Aprobar</button> ';
       acciones+='<button class="b rj" id="hzRechazar">Rechazar</button>';
     }
-    if(d.estado==="aprobada") acciones+='<input class="f" id="hzNumero" placeholder="número que dio el portal" style="width:220px"> <button class="b" id="hzPresentada">Registrar como presentada</button>';
+    if(d.estado==="aprobada") acciones+='<div class="fila" style="margin-top:6px"><input class="f" id="hzNumero" placeholder="número que dio el portal" style="width:220px"><input class="f" id="hzImpPer" placeholder="impuesto determinado (portal)" style="width:190px"><input class="f" id="hzSaldoCT" placeholder="saldo a favor en Cuenta Tributaria" style="width:230px"><input class="f" id="hzRet" placeholder="retenciones de tarjeta" style="width:160px"><input class="f" id="hzPagado" placeholder="monto pagado" style="width:130px"><button class="b" id="hzPresentada">Registrar como presentada</button></div><div class="sub">Lo que muestre el portal al presentar: el saldo de la Cuenta Tributaria pasa al libro de saldos del cliente; lo que no calce con lo esperado queda avisado.</div>';
     var ajustes = d.impuesto==="150" ? '<div class="fila" style="margin-top:8px"><span class="sub">Ajustes (sobreviven a las corridas):</span><input class="f" id="ajProp" placeholder="proporción %" style="width:120px" value="'+esc(d.ajustes&&d.ajustes.proporcion!=null?d.ajustes.proporcion:"")+'"><input class="f" id="ajSaldo" placeholder="saldo a favor anterior" style="width:170px" value="'+esc(d.ajustes&&d.ajustes.saldoAnterior!=null?d.ajustes.saldoAnterior:"")+'"><button class="b gh" id="hzAjustar">Guardar ajustes</button></div>'
       : d.impuesto==="102" ? '<div class="fila" style="margin-top:8px"><span class="sub">Ajustes:</span><input class="f" id="ajTarifa" placeholder="tarifa %" style="width:100px" value="'+esc(d.ajustes&&d.ajustes.tarifa!=null?d.ajustes.tarifa:"")+'"><input class="f" id="ajPP" placeholder="pagos parciales" style="width:140px" value="'+esc(d.ajustes&&d.ajustes.pagosParciales!=null?d.ajustes.pagosParciales:"")+'"><input class="f" id="ajRet" placeholder="retenciones" style="width:130px" value="'+esc(d.ajustes&&d.ajustes.retenciones!=null?d.ajustes.retenciones:"")+'"><button class="b gh" id="hzAjustar">Guardar ajustes</button></div>' : '';
     if(["preparada","revisada","rechazada"].indexOf(d.estado)<0) ajustes='';
@@ -1416,6 +1459,12 @@ $("#main").addEventListener("change", function(ev){
   var d=ev.target.dataset; if (d && d.incluirCambio) api("/api/cambios/"+d.incluirCambio+"/incluir",{compania:Number(d.cia), incluido:ev.target.checked}).then(cargarCambios).catch(function(e){ msg(e.message,true); });
 });
 $("#main").addEventListener("submit", function(ev){
+  if (ev.target.id==="fiForm"){ ev.preventDefault();
+    var cia=$("#fiCia").value; if(!cia) return msg("Elija la compañía.",true);
+    var datos={ nombre_ovi:$("#fiOvi").value.trim()||null, factor:$("#fiFactor").value.trim()||null, factor_tipo:$("#fiTipo").value||null, factor_anio:$("#fiAnio").value.trim()||null, ventas_sin_iva:{ ex:$("#fiEx").value||null, "0sd":$("#fi0sd").value||null },
+      saldo_favor:$("#fiSaldo").value.trim()||0, saldo_confirmado_en:$("#fiSaldoMes").value||null, particularidades:{ notas:$("#fiNotas").value.trim()||null } };
+    api("/api/hacienda/fichas/"+cia, datos).then(function(j){ msg("Ficha guardada."+(j.recalculadas?" "+j.recalculadas+" declaración(es) recalculada(s).":"")); cargarFichas(); if(j.recalculadas) cargarHacienda(); }).catch(function(e){ msg(e.message,true); });
+    return; }
   if (ev.target.id==="afForm"){ ev.preventDefault();
     var a={ compania:Number($("#afCia").value), descripcion:$("#afDesc").value.trim(), categoria:$("#afCat").value.trim()||null, cuentaAcumulada:$("#afAcu").value.trim(), cuentaGasto:$("#afGas").value.trim(),
       cuentaActivo:$("#afCta").value.trim()||null, costo:$("#afCosto").value.trim(), residual:$("#afRes").value.trim()||0, vidaMeses:$("#afVida").value?Number($("#afVida").value):null, inicio:$("#afIni").value, hechoHasta:$("#afHecho").value||null, activoAsociado:$("#afAsoc").value.trim()||null };
@@ -1518,7 +1567,15 @@ $("#main").addEventListener("click", function(ev){
   else if (t.id==="hzAprobar"){ var rojo=S.decl.semaforo==="rojo"; var nt=prompt(rojo?"Está en ROJO. Para aprobar igual, diga por qué:":"Nota para la auditoría (opcional):",""); if(nt===null) return; if(rojo&&!nt) return msg("En rojo hace falta una nota.",true);
     accionDecl("/aprobar",{nota:nt, aunEnRojo:rojo}); }
   else if (t.id==="hzRechazar"){ var mo=prompt("¿Por qué se rechaza? (vuelve a prepararse en la corrida siguiente)",""); if(!mo) return; accionDecl("/rechazar",{motivo:mo},"Rechazada."); }
-  else if (t.id==="hzPresentada"){ var num=$("#hzNumero").value.trim(); if(!num) return msg("Escriba el número que dio el portal.",true); accionDecl("/presentada",{numero:num},"Registrada como presentada."); }
+  else if (t.id==="hzPresentada"){ var num=$("#hzNumero").value.trim(); if(!num) return msg("Escriba el número que dio el portal.",true);
+    var v=function(id){ var i=$("#"+id); return i&&i.value.trim()?i.value.trim():null; };
+    api("/api/hacienda/"+S.decl.id+"/presentada",{numero:num, impuestoPeriodo:v("hzImpPer"), saldoCuentaTributaria:v("hzSaldoCT"), retenciones:v("hzRet"), montoPagado:v("hzPagado")}).then(function(j){ msg("Registrada como presentada."+(j.avisos&&j.avisos.length?" "+j.avisos.join(" "):" "+(j.siguiente||""))); cargarHacienda(); verDeclaracion(S.decl.id); }).catch(function(e){ msg(e.message,true); }); }
+  else if (t.id==="rsProbar"){ importarResumen(true); }
+  else if (t.id==="rsImportar"){ if(confirm("¿Preparar las declaraciones del archivo? (las que ya estén cargadas o aprobadas no se tocan)")) importarResumen(false); }
+  else if (d.editarFicha){ ev.preventDefault(); var x=(S.fichas||[]).find(function(y){ return String(y.companiaId)===String(d.editarFicha); }); var f=(x&&x.ficha)||{};
+    var sel=$("#fiCia"); if(![].some.call(sel.options,function(o){ return o.value===String(d.editarFicha); })) sel.insertAdjacentHTML("beforeend",'<option value="'+esc(d.editarFicha)+'">'+esc(x?x.compania:d.editarFicha)+'</option>');
+    sel.value=String(d.editarFicha); $("#fiOvi").value=f.nombre_ovi||""; $("#fiFactor").value=f.factor!=null?f.factor:""; $("#fiTipo").value=f.factor_tipo||""; $("#fiAnio").value=f.factor_anio||""; $("#fiEx").value=(f.ventas_sin_iva||{}).ex||""; $("#fi0sd").value=(f.ventas_sin_iva||{})["0sd"]||"";
+    $("#fiSaldo").value=f.saldo_favor!=null?f.saldo_favor:""; $("#fiSaldoMes").value=f.saldo_confirmado_en||""; $("#fiNotas").value=(f.particularidades||{}).notas||""; $("#fiForm").scrollIntoView({behavior:"smooth"}); }
   else if (t.id==="hzActualizar"){ accionDecl("/actualizar",{},"Cifras actualizadas: vuelve a preparada."); }
   else if (t.id==="hzAjustar"){ var aj={}; ["ajProp:proporcion","ajSaldo:saldoAnterior","ajTarifa:tarifa","ajPP:pagosParciales","ajRet:retenciones"].forEach(function(k){ var i=$("#"+k.split(":")[0]); if(i) aj[k.split(":")[1]]=i.value.trim(); });
     accionDecl("/ajustar",aj,"Ajustes guardados y cifras recalculadas."); }
