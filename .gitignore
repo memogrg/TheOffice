@@ -36,3 +36,7 @@ tmp/
 *.db-wal
 parches/
 plugin/*.plugin
+
+# Plugin empaquetado a mano (se descarga de la Oficina)
+plugin/*.zip
+plugin/*.plugin
