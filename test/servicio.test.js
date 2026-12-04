@@ -223,7 +223,7 @@ test("API: estado, correr, casos, propuestas, correos, token", async () => {
     const cx = await get("/api/conexiones");
     assert.equal(cx.odoo.estado, "ok"); assert.match(cx.odoo.texto, /Simulado/);
     assert.equal(cx.claude.estado, "sin-configurar"); assert.equal(cx.correo.estado, "sin-configurar"); assert.equal(cx.plugin.estado, "sin-conexion");
-    await fetch(base + "/api/estado", { headers: { Authorization: "Bearer secreto", "X-Plugin": "oficina-hacienda/0.5.1", "X-Quien": "plugin (prueba)" } });
+    await fetch(base + "/api/estado", { headers: { Authorization: "Bearer secreto", "X-Plugin": "oficina-hacienda/0.5.2", "X-Quien": "plugin (prueba)" } });
     assert.equal((await get("/api/conexiones")).plugin.estado, "ok", "el plugin acaba de hablar: verde");
     assert.equal(e0.ultimas.recepcion, null);
     assert.equal(e0.escrituraPermitida, true);

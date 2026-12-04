@@ -298,6 +298,9 @@ test("El servidor MCP del plugin habla con la Oficina: lista pendientes, registr
     // v0.4: la Oficina en solo lectura desde el Claude de quien declara
     const est = JSON.parse((await pedir(20, "tools/call", { name: "estado_oficina", arguments: {} })).result.content[0].text);
     assert.ok(est.conexiones && est.conexiones.odoo && est.ultimasCorridas && est.ultimasCorridas.hacienda, JSON.stringify(est).slice(0, 300));
+    const hzc = est.ultimasCorridas.hacienda;
+    assert.ok(hzc.totales && Array.isArray(hzc.alertas) && hzc.alertas.every(a => a.texto && !("detalle" in a)), "las corridas van resumidas: alertas sin detalle");
+    assert.ok(JSON.stringify(est).length < 8000, "estado_oficina es corto: " + JSON.stringify(est).length);
     const hz = JSON.parse((await pedir(21, "tools/call", { name: "hallazgos", arguments: { agente: "hacienda", maximo: 1 } })).result.content[0].text);
     assert.ok(Array.isArray(hz.alertas) && hz.resumen.length === 1 && hz.resumen_total >= 1 && hz.totales, "listas recortadas con su total: " + Object.keys(hz).join(","));
     const cias = JSON.parse((await pedir(22, "tools/call", { name: "companias", arguments: { buscar: "ceiba" } })).result.content[0].text);
@@ -378,6 +381,12 @@ test("El crédito esperado se calcula como el portal: prorrata, tarifa reducida 
   // exportador: ventas al 0 % con derecho pleno → crédito pleno
   const exp = paquete150({ compania: "IDS", companiaId: 13, periodo: "2026-09", agregados: [{ impuestoId: 7, nombre: "0% exportación", tarifa: "0cd", tasa: 0, derecho: true, uso: "sale", base: 3000000, impuesto: 0, documentos: 4 }, compras13], extra: {} });
   assert.equal(exp.totales.credito, 130000); assert.equal(exp.totales.proporcion, 100); assert.equal(exp.totales.tipoFactor, "pleno");
+  // derecho pleno con IVA soportado redondeado línea por línea en Odoo (129 985 por 1 000 000 al 13 %): el
+  // crédito «como el portal» es 130 000 y el factor daba 100,01 %; es 100 y el juez no lo frena
+  const redondeo = paquete150({ compania: "IDS", companiaId: 13, periodo: "2026-09", agregados: [{ impuestoId: 1, nombre: "13% v", tarifa: "13", tasa: 13, derecho: true, uso: "sale", base: 2000000, impuesto: 260000, documentos: 2 }, { ...compras13, impuesto: 129985 }], extra: {} });
+  assert.equal(redondeo.totales.proporcion, 100); assert.ok(!juezDeReglas(redondeo).observaciones.some(o => o.regla === "factor"));
+  const fichaMal = paquete150({ compania: "IDS", companiaId: 13, periodo: "2026-09", agregados: [compras13], extra: { ficha: { factor: 100.3, factorAnio: "2025" } } });
+  assert.ok(juezDeReglas(fichaMal).observaciones.some(o => o.regla === "factor" && /fuera de 0–100/.test(o.texto)), "un factor de ficha mayor a 100 sí se frena");
   // la ficha dice que las exentas de este cliente SÍ dan derecho a crédito → deja de ser prorrata
   const conFicha = paquete150({ compania: "X", companiaId: 14, periodo: "2026-09", agregados: [{ impuestoId: 1, nombre: "13% v", tarifa: "13", tasa: 13, derecho: true, uso: "sale", base: 600000, impuesto: 78000, documentos: 1 }, { impuestoId: 3, nombre: "exento", tarifa: "ex", tasa: 0, derecho: false, uso: "sale", base: 400000, impuesto: 0, documentos: 1 }, compras13],
     extra: { ficha: { ventasSinIva: { ex: "con" } } } });

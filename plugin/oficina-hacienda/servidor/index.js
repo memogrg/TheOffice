@@ -19,7 +19,7 @@ import { request as httpsRequest } from "node:https";
 import { connect as tlsConnect } from "node:tls";
 import { lookup } from "node:dns/promises";
 
-const VERSION = "0.5.1";
+const VERSION = "0.5.2";
 const RUTA_CONFIG = join(homedir(), "oficina-hacienda.json");
 function leerConfig() {
   try { return existsSync(RUTA_CONFIG) ? JSON.parse(readFileSync(RUTA_CONFIG, "utf8")) : {}; } catch { return {}; }
@@ -75,12 +75,16 @@ async function pedir(url, { method = "GET", headers = {}, body = null, timeoutMs
   });
 }
 
-async function oficina(ruta, cuerpo) {
-  const op = { headers: { "X-Quien": QUIEN, "X-Plugin": `oficina-hacienda/${VERSION}`, ...(TOKEN ? { Authorization: `Bearer ${TOKEN}` } : {}) } };
+// El Director puede tardar minutos cuando corre agentes (91 compañías): a esa ruta se le espera más.
+async function oficina(ruta, cuerpo, { timeoutMs = ruta.startsWith("/api/director") ? 600_000 : 30_000 } = {}) {
+  const op = { timeoutMs, headers: { "X-Quien": QUIEN, "X-Plugin": `oficina-hacienda/${VERSION}`, ...(TOKEN ? { Authorization: `Bearer ${TOKEN}` } : {}) } };
   if (cuerpo !== undefined) { op.method = "POST"; op.headers["Content-Type"] = "application/json"; op.body = JSON.stringify(cuerpo); }
   let r;
   try { r = await pedir(URL_BASE + ruta, op); }
-  catch (e) { throw new Error(`No se pudo llegar a la Oficina en ${URL_BASE} (${FUENTE.url}): ${e.message}. Use la herramienta diagnostico_conexion para ver DNS, proxy y certificado.`); }
+  catch (e) {
+    if (/abort/i.test(e.message)) throw new Error(`La Oficina en ${URL_BASE} no respondió en ${Math.round(timeoutMs / 1000)} s (${ruta}). Si era el Director corriendo agentes, la corrida sigue en el servidor: consulte estado_oficina o hallazgos en un momento.`);
+    throw new Error(`No se pudo llegar a la Oficina en ${URL_BASE} (${FUENTE.url}): ${e.message}. Use la herramienta diagnostico_conexion para ver DNS, proxy y certificado.`);
+  }
   const j = r.json;
   if (r.status === 401 || r.status === 403) throw new Error(`La Oficina en ${URL_BASE} no aceptó el token (${TOKEN ? `${TOKEN.length} caracteres, tomado de ${FUENTE.token}` : "no hay token configurado"}): ${j.error || `HTTP ${r.status}`}. Tiene que ser exactamente el SERVICIO_TOKEN del servicio, sin espacios ni comillas.`);
   if (r.status < 200 || r.status >= 300) throw new Error(j.error || `HTTP ${r.status}`);
@@ -113,6 +117,18 @@ const HERRAMIENTAS = [
 ];
 
 // Recorta las listas grandes de un hallazgo para que quepan en una respuesta, y filtra por compañía.
+// La última corrida de cada agente, en corto: cuándo, totales y las alertas sin su detalle (para eso está
+// `hallazgos`). Sin esto, estado_oficina pesaba 50 000 caracteres.
+function resumirCorridas(u) {
+  if (!u) return null;
+  const out = {};
+  for (const [agente, c] of Object.entries(u)) {
+    out[agente] = c ? { id: c.id, fin: c.fin, compania: c.compania ?? null, modo: c.modo ?? null, totales: c.totales || null,
+      alertas: (c.alertas || []).slice(0, 6).map(a => ({ nivel: a.nivel, texto: a.texto, detalles: Array.isArray(a.detalle) ? a.detalle.length : undefined })),
+      masAlertas: Math.max(0, (c.alertas || []).length - 6) || undefined } : null;
+  }
+  return out;
+}
 function recortar(r, { compania = null, maximo = 20 } = {}) {
   const out = {};
   for (const [k, v] of Object.entries(r)) {
@@ -148,7 +164,8 @@ async function ejecutar(nombre, args = {}) {
       const e = await oficina("/api/estado"); const h = await oficina("/api/hacienda");
       const conexiones = await oficina("/api/conexiones").catch(() => null);
       return { inquilino: e.inquilino || e.marca || null, periodo: h.periodo, declaraciones: h.declaraciones.length, url: URL_BASE, quien: QUIEN, configuracion: FUENTE,
-        salud: e.salud || null, conexiones, programador: e.programador || null, correoEnsayo: e.correoEnsayo || null, escrituraPermitida: e.escrituraPermitida, ultimasCorridas: e.ultimas || null };
+        salud: e.salud || null, conexiones, programador: e.programador || null, correoEnsayo: e.correoEnsayo || null, escrituraPermitida: e.escrituraPermitida,
+        director: e.director || null, ultimasCorridas: resumirCorridas(e.ultimas) };
     }
     case "hallazgos": return recortar(await oficina(`/api/hallazgos/${encodeURIComponent(args.agente)}`), { compania: args.compania || null, maximo: Math.max(1, Math.min(200, Number(args.maximo) || 20)) });
     case "cierre_de_mes": { const q = new URLSearchParams(); if (args.mes) q.set("mes", args.mes); if (args.compania) q.set("compania", String(args.compania)); return oficina(`/api/cierre-mes?${q}`); }

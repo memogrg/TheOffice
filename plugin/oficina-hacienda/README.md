@@ -57,6 +57,13 @@ organización tiene lista de dominios permitidos, el dominio de la Oficina (p. e
 estar en claude.ai → Admin settings → Capabilities; si no, el proxy responde 403 al CONNECT. La herramienta
 `diagnostico_conexion` muestra DNS, proxy, certificado y la respuesta de la Oficina, sin el token.
 
+## Tiempos
+
+`preguntar_director` espera hasta 10 minutos: cuando el Director corre un agente sobre las 91 compañías tarda
+más que una consulta normal. Si aun así se agota, la corrida sigue en el servidor y `estado_oficina` o
+`hallazgos` la muestran al rato. Las demás herramientas esperan 30 s. `estado_oficina` trae la última corrida
+de cada agente resumida (alertas sin detalle, desde v0.5.2); el detalle está en `hallazgos`.
+
 ## Descargar e instalar (quien declara, una sola vez)
 
 1. **Claude in Chrome**: en Chrome, instale la extensión desde claude.ai/chrome y entre con su cuenta de Claude. Al
