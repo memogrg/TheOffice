@@ -358,3 +358,27 @@ test("Montos de account.move: si el Director pide amount_total, la herramienta a
   assert.ok(Array.isArray(sinMontos), "sin campos de monto, la respuesta no cambia");
   assert.match(director.sistema(), /Nunca presentés una cifra en dólares como colones/);
 });
+
+test("modelo retirado: la API dice not found y el Director pasa al modelo por defecto, una vez, y lo avisa", async () => {
+  const llamadas = [];
+  const api = async (url, init) => {
+    const body = JSON.parse(init.body);
+    llamadas.push(body.model);
+    if (body.model === "claude-viejo-4-5") return { ok: false, status: 404, json: async () => ({ error: { type: "not_found_error", message: "model: claude-viejo-4-5 was not found. It was retired on 2026-11-30" } }) };
+    return { ok: true, status: 200, json: async () => textoFinal("Listo.") };
+  };
+  const { director } = armar({ CLAUDE_API_KEY: "x", DIRECTOR_MODELO: "claude-viejo-4-5" }, api);
+  assert.equal(director.modelo, "claude-viejo-4-5");
+  const r = await director.responder("¿estado?", { quien: "memo" });
+  assert.equal(r.respuesta, "Listo.");
+  assert.deepEqual(llamadas, ["claude-viejo-4-5", "claude-sonnet-5-5"], "reintenta una vez con el modelo por defecto");
+  assert.equal(director.modelo, "claude-sonnet-5-5");
+  assert.equal(director.modeloConfigurado, "claude-viejo-4-5");
+  assert.match(director.avisoModelo, /claude-viejo-4-5.*ya no existe.*claude-sonnet-5-5/);
+
+  // Otro error de la API no se disfraza de cambio de modelo
+  const api2 = async () => ({ ok: false, status: 400, json: async () => ({ error: { message: "max_tokens too large" } }) });
+  const { director: d2 } = armar({ CLAUDE_API_KEY: "x" }, api2);
+  await assert.rejects(d2.responder("¿estado?", { quien: "memo" }), /max_tokens/);
+  assert.equal(d2.avisoModelo, null);
+});

@@ -11,7 +11,8 @@
 //
 // Configuración (.env): CLAUDE_API_KEY (obligatoria para este Director; sin ella el servicio
 // usa el Director de palabras clave), CLAUDE_WORKSPACE_ID (solo si la clave es de usuario,
-// sk-ant-usr-…), DIRECTOR_MODELO (por defecto claude-sonnet-4-5), DIRECTOR_MAX_PASOS (12).
+// sk-ant-usr-…), DIRECTOR_MODELO (por defecto claude-sonnet-5-5), DIRECTOR_MAX_PASOS (12). Si el modelo
+// configurado ya fue retirado (la API responde «was not found»), se pasa al modelo por defecto y se avisa.
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { causasDominantes } from "../lib/correo.js";
@@ -27,6 +28,7 @@ import { saludOdoo } from "./salud.js";
 import { Clasificador, resolverEnPlan } from "../clasificador.js";
 
 const API = "https://api.anthropic.com/v1/messages";
+export const MODELO_POR_DEFECTO = "claude-sonnet-5-5";   // claude-sonnet-4-5 se retiró el 30 nov 2026
 
 // Montos en account.move: los amount_* vienen en la moneda del documento (hay facturas en dólares);
 // los *_signed están en la moneda de la compañía. Si el Director pide los primeros, se le agregan los
@@ -49,7 +51,9 @@ function conMoneda(modelo, campos, { agregados = false } = {}) {
 export class DirectorLLM {
   constructor({ db, corridas, cfg, raiz, raizProyecto = raiz, log = () => {}, fetchImpl = globalThis.fetch }) {
     this.db = db; this.corridas = corridas; this.cfg = cfg; this.raiz = raiz; this.raizProyecto = raizProyecto; this.log = log; this.fetch = fetchImpl;
-    this.modelo = cfg.DIRECTOR_MODELO || "claude-sonnet-4-5";
+    this.modelo = cfg.DIRECTOR_MODELO || MODELO_POR_DEFECTO;
+    this.modeloConfigurado = this.modelo;
+    this.avisoModelo = null;              // texto si el modelo configurado dejó de existir
     this.maxPasos = Number(cfg.DIRECTOR_MAX_PASOS || 12);
     // Memoria: cuántos turnos recientes van completos (con resultados de herramientas) y el tope
     // de caracteres del historial que se manda al modelo. Lo anterior se conserva como texto.
@@ -459,7 +463,16 @@ Reglas:
         ...(sinHerramientas ? { tool_choice: { type: "none" } } : {}) })
     });
     const j = await res.json();
-    if (!res.ok) throw new Error(`API de Claude: ${j.error?.message || res.status}`);
+    if (!res.ok) {
+      const msj = j.error?.message || String(res.status);
+      // Modelo retirado o mal escrito: una vez, al por defecto; queda avisado en «estado» y en la respuesta.
+      if (/model.*(not found|retired|does not exist)/i.test(msj) && this.modelo !== MODELO_POR_DEFECTO) {
+        this.avisoModelo = `El modelo configurado (${this.modelo}) ya no existe en la API de Claude: ${msj}. Se usa ${MODELO_POR_DEFECTO}; cambie DIRECTOR_MODELO.`;
+        this.modelo = MODELO_POR_DEFECTO;
+        return this.#llamar(mensajes, { sistema, sinHerramientas });
+      }
+      throw new Error(`API de Claude: ${msj}`);
+    }
     return j;
   }
 }

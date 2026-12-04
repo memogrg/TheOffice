@@ -66,7 +66,7 @@ export async function juezIA({ db, cfg, id, quien, fetchImpl = globalThis.fetch 
     casillas: d.paquete.casillas.map(c => ({ id: c.id, etiqueta: c.etiqueta, monto: c.monto, ...(c.tasa ? { tasa: c.tasa } : {}), documentos: (c.rastro || []).reduce((t, r) => t + (r.documentos || 0), 0) || undefined })),
     totales: d.paquete.totales, contexto: { mesAnterior: d.paquete.extra?.anterior || null, borradores: d.paquete.extra?.borradores || 0, proporcionCalculada: d.paquete.extra?.proporcionCalculada, filas: d.paquete.filas?.slice(0, 30) },
     juezDeReglas: reglas.observaciones };
-  const modelo = cfg.HACIENDA_JUEZ_MODELO || cfg.DIRECTOR_MODELO || "claude-sonnet-4-5";
+  const modelo = cfg.HACIENDA_JUEZ_MODELO || cfg.DIRECTOR_MODELO || "claude-sonnet-5-5";
   const res = await fetchImpl(API, { method: "POST", headers: { "Content-Type": "application/json", "x-api-key": cfg.CLAUDE_API_KEY, "anthropic-version": "2023-06-01", ...(cfg.CLAUDE_WORKSPACE_ID ? { "anthropic-workspace-id": cfg.CLAUDE_WORKSPACE_ID } : {}) },
     body: JSON.stringify({ model: modelo, max_tokens: 1500, system: SISTEMA_JUEZ, messages: [{ role: "user", content: JSON.stringify(entrada) }] }) });
   const j = await res.json();

@@ -65,7 +65,7 @@ export function crearApi(opciones) {
     salud: saludOdoo(ctx.db),
     plugin: { version: versionPlugin(raizProyecto), descarga: `${ctx.prefijo || ""}/api/plugin/${NOMBRE_ARCHIVO}`, visto: ctx.pluginVisto || null },
     programador: ctx.programador ? { plan: ctx.programador.describir(), ultimoTick: ctx.programador.ultimoTick, ultimoFallo: ctx.programador.ultimoFallo } : null,
-    director: ctx.director ? { modo: ctx.director.disponible ? "llm" : "palabras", modelo: ctx.director.disponible ? ctx.director.modelo : null } : null,
+    director: ctx.director ? { modo: ctx.director.disponible ? "llm" : "palabras", modelo: ctx.director.disponible ? ctx.director.modelo : null, avisoModelo: ctx.director.avisoModelo || null } : null,
     ultimas: Object.fromEntries(["recepcion", "comunicacion", "conciliacion", "cuentas", "diagnostico", "recurrentes", "bancos", "documentos", "cierre", "estados", "cambiario", "diferidos", "depreciacion", "cartera", "datos", "extractos", "hacienda", "controles"].map(a => {
       const u = ctx.db.ultimaCorridaResumen(a);
       return [a, u ? { id: u.id, inicio: u.inicio, fin: u.fin, totales: u.totales, alertas: u.alertas, compania: u.compania, modo: u.modo } : null];
@@ -445,7 +445,7 @@ export function crearApi(opciones) {
   // navegador es el "resumen" (pregunta, respuesta, pasos), nunca los mensajes crudos del modelo.
   const retencion = ctx => Number(ctx.cfg.DIRECTOR_RETENCION_DIAS || 30);
   const vista = c => c && ({ id: c.id, quien: c.quien, inicio: c.inicio, ultimo: c.ultimo, modo: c.modo, abierta: c.abierta, titulo: c.titulo, resumen: c.resumen || [] });
-  ruta("GET", "/api/director", (q, p, c, quien, ctx) => ({ disponible: Boolean(ctx.director?.disponible), modelo: ctx.director?.modelo || null, modo: ctx.director?.disponible ? "llm" : "palabras",
+  ruta("GET", "/api/director", (q, p, c, quien, ctx) => ({ disponible: Boolean(ctx.director?.disponible), modelo: ctx.director?.modelo || null, avisoModelo: ctx.director?.avisoModelo || null, modo: ctx.director?.disponible ? "llm" : "palabras",
     retencionDias: retencion(ctx), actual: vista(ctx.db.conversacionActual(quien)), conversaciones: ctx.db.conversaciones({ quien, limite: 30, dias: retencion(ctx) }).map(c => ({ ...vista(c), resumen: undefined, turnos: (c.resumen || []).length })) }));
   ruta("GET", "/api/director/actual", (q, p, c, quien, ctx) => vista(ctx.db.conversacionActual(quien)) || { id: null, resumen: [] });
   ruta("GET", "/api/director/:id", (q, p, c, quien, ctx) => {

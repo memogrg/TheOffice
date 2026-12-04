@@ -37,7 +37,12 @@ async function probarClaude(ctx, fetchImpl) {
     const r = await fetchImpl("https://api.anthropic.com/v1/models?limit=1", { headers: { "x-api-key": ctx.cfg.CLAUDE_API_KEY, "anthropic-version": "2023-06-01" }, signal: ctrl.signal }).finally(() => clearTimeout(timer));
     if (r.status === 401 || r.status === 403) return { estado: "error", texto: `La clave no es válida (HTTP ${r.status})`, ms: Date.now() - t0 };
     if (!r.ok) return { estado: "aviso", texto: `La API respondió HTTP ${r.status}`, ms: Date.now() - t0 };
-    return { estado: "ok", texto: `Clave válida · modelo ${ctx.director?.modelo || ctx.cfg.DIRECTOR_MODELO || "claude-sonnet-4-5"}`, ms: Date.now() - t0 };
+    // El modelo configurado existe todavía (claude-sonnet-4-5 se retiró el 30 nov 2026)
+    const modelo = ctx.cfg.DIRECTOR_MODELO || ctx.director?.modelo || "claude-sonnet-5-5";
+    const ctrl2 = new AbortController(), timer2 = setTimeout(() => ctrl2.abort(), 15_000);
+    const m = await fetchImpl(`https://api.anthropic.com/v1/models/${encodeURIComponent(modelo)}`, { headers: { "x-api-key": ctx.cfg.CLAUDE_API_KEY, "anthropic-version": "2023-06-01" }, signal: ctrl2.signal }).finally(() => clearTimeout(timer2)).catch(() => null);
+    if (m && m.status === 404) return { estado: "error", texto: `Clave válida, pero el modelo ${modelo} ya no existe en la API (retirado): cambie DIRECTOR_MODELO (el Director usa ${ctx.director?.modelo || "el modelo por defecto"} mientras tanto)`, ms: Date.now() - t0 };
+    return { estado: "ok", texto: `Clave válida · modelo ${modelo}`, ms: Date.now() - t0 };
   } catch (e) { return { estado: "error", texto: `Sin conexión con la API: ${e.message}`, ms: Date.now() - t0 }; }
 }
 
