@@ -48,6 +48,15 @@ lo que se aprendió: el portal recalcula el IVA desde la base, no hay tarifas tr
 sin ventas manda el IVA soportado a gasto salvo que se marque «requiero usar créditos». Las bases y el IVA de una compañía
 cuadraron con Odoo al colón (la Oficina suma en colones, también las facturas en dólares).
 
+## Red: el proxy de la app de Claude
+
+La app de Claude lanza el plugin dentro de su entorno de trabajo, cuya única salida a internet es un proxy que
+filtra por dominio (variables `https_proxy`/`HTTPS_PROXY`). El `fetch` de Node no usa esas variables, así que
+desde v0.5.1 el servidor abre un túnel `CONNECT` por el proxy cuando existe (y va directo cuando no). Si la
+organización tiene lista de dominios permitidos, el dominio de la Oficina (p. ej. `*.up.railway.app`) debe
+estar en claude.ai → Admin settings → Capabilities; si no, el proxy responde 403 al CONNECT. La herramienta
+`diagnostico_conexion` muestra DNS, proxy, certificado y la respuesta de la Oficina, sin el token.
+
 ## Descargar e instalar (quien declara, una sola vez)
 
 1. **Claude in Chrome**: en Chrome, instale la extensión desde claude.ai/chrome y entre con su cuenta de Claude. Al

@@ -294,7 +294,7 @@ test("El servidor MCP del plugin habla con la Oficina: lista pendientes, registr
     assert.equal(ini.result.serverInfo.name, "oficina-hacienda");
     hijo.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
     const lista = await pedir(2, "tools/list", {});
-    assert.deepEqual(lista.result.tools.map(t => t.name), ["declaraciones_pendientes", "declaracion", "registrar_carga", "registrar_presentacion", "ficha_iva", "guardar_ficha_iva", "estado_oficina", "hallazgos", "cierre_de_mes", "companias", "reglas_firma", "preguntar_director"]);
+    assert.deepEqual(lista.result.tools.map(t => t.name), ["declaraciones_pendientes", "declaracion", "registrar_carga", "registrar_presentacion", "ficha_iva", "guardar_ficha_iva", "diagnostico_conexion", "estado_oficina", "hallazgos", "cierre_de_mes", "companias", "reglas_firma", "preguntar_director"]);
     // v0.4: la Oficina en solo lectura desde el Claude de quien declara
     const est = JSON.parse((await pedir(20, "tools/call", { name: "estado_oficina", arguments: {} })).result.content[0].text);
     assert.ok(est.conexiones && est.conexiones.odoo && est.ultimasCorridas && est.ultimasCorridas.hacienda, JSON.stringify(est).slice(0, 300));

@@ -14,8 +14,12 @@ import { createInterface } from "node:readline";
 import { readFileSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { connect as tlsConnect } from "node:tls";
+import { lookup } from "node:dns/promises";
 
-const VERSION = "0.5.0";
+const VERSION = "0.5.1";
 const RUTA_CONFIG = join(homedir(), "oficina-hacienda.json");
 function leerConfig() {
   try { return existsSync(RUTA_CONFIG) ? JSON.parse(readFileSync(RUTA_CONFIG, "utf8")) : {}; } catch { return {}; }
@@ -28,15 +32,58 @@ const TOKEN = deEntorno("OFICINA_TOKEN") || CFG.token || "";
 const QUIEN = deEntorno("OFICINA_QUIEN") || CFG.quien || "plugin oficina-hacienda";
 const FUENTE = { url: deEntorno("OFICINA_URL") ? "variable OFICINA_URL" : CFG.url ? RUTA_CONFIG : "por omisión", token: deEntorno("OFICINA_TOKEN") ? "variable OFICINA_TOKEN" : CFG.token ? RUTA_CONFIG : "ninguna" };
 
+// --- Red: por el proxy de la app si lo hay, si no directo ---
+// Cuando la app de Claude lanza el plugin dentro de su entorno de trabajo, la única salida a internet es
+// un proxy (variables https_proxy / HTTPS_PROXY) que filtra por dominio. El fetch de Node NO usa esas
+// variables, y sin DNS directo falla con un «fetch failed» mudo. Aquí se abre un túnel CONNECT por el
+// proxy cuando está configurado (y el destino no está en no_proxy); si no, se va directo. Los errores
+// dicen qué pasó: DNS, proxy (403 = dominio no permitido), certificado o tiempo de espera.
+const PROXY = (() => { const v = process.env.https_proxy || process.env.HTTPS_PROXY || process.env.all_proxy || process.env.ALL_PROXY || process.env.http_proxy || process.env.HTTP_PROXY; try { return v ? new URL(v) : null; } catch { return null; } })();
+const SIN_PROXY = String(process.env.no_proxy || process.env.NO_PROXY || "").split(",").map(x => x.trim()).filter(Boolean);
+const usaProxy = host => PROXY && !SIN_PROXY.some(p => host === p || host.endsWith("." + p.replace(/^\./, "")) || p === "*");
+const describirProxy = () => (PROXY ? `${PROXY.protocol}//${PROXY.hostname}:${PROXY.port}` : null);
+const detalleError = e => { const c = e && e.cause ? e.cause : e; return [c?.code, c?.message].filter(Boolean).join(" ") || e?.message || String(e); };
+
+function tunel(destino, timeoutMs = 20_000) {
+  return new Promise((resolve, reject) => {
+    const auth = PROXY.username ? "Basic " + Buffer.from(decodeURIComponent(PROXY.username) + ":" + decodeURIComponent(PROXY.password || "")).toString("base64") : null;
+    const req = httpRequest({ host: PROXY.hostname, port: Number(PROXY.port) || 3128, method: "CONNECT", path: `${destino.hostname}:${destino.port || 443}`, headers: { Host: `${destino.hostname}:${destino.port || 443}`, ...(auth ? { "Proxy-Authorization": auth } : {}) }, timeout: timeoutMs });
+    req.on("connect", (res, socket) => { if (res.statusCode !== 200) { socket.destroy(); return reject(Object.assign(new Error(`el proxy ${describirProxy()} respondió ${res.statusCode} al CONNECT: ${res.statusCode === 403 ? "el dominio no está permitido en la red de Claude (Admin settings → Capabilities → dominios permitidos)" : res.statusMessage || ""}`), { code: `PROXY_${res.statusCode}` })); } resolve(socket); });
+    req.on("timeout", () => { req.destroy(new Error("el proxy no respondió a tiempo")); });
+    req.on("error", e => reject(Object.assign(new Error(`no se pudo hablar con el proxy ${describirProxy()}: ${detalleError(e)}`), { code: e.code })));
+    req.end();
+  });
+}
+// Una petición HTTP(S) a la Oficina. Devuelve { status, json }.
+async function pedir(url, { method = "GET", headers = {}, body = null, timeoutMs = 30_000 } = {}) {
+  const u = new URL(url);
+  if (!usaProxy(u.hostname)) {
+    const ctrl = new AbortController(), t = setTimeout(() => ctrl.abort(), timeoutMs);
+    try { const r = await fetch(url, { method, headers, body, signal: ctrl.signal }); return { status: r.status, json: await r.json().catch(() => ({})) }; }
+    catch (e) { throw Object.assign(new Error(`conexión directa (sin proxy): ${detalleError(e)}`), { code: e?.cause?.code || e.code }); }
+    finally { clearTimeout(t); }
+  }
+  const socket = await tunel(u, timeoutMs);
+  return new Promise((resolve, reject) => {
+    const op = { host: u.hostname, port: Number(u.port) || (u.protocol === "https:" ? 443 : 80), method, path: u.pathname + u.search, headers: { ...headers, Host: u.host }, timeout: timeoutMs };
+    const hacer = u.protocol === "https:" ? httpsRequest({ ...op, createConnection: () => tlsConnect({ socket, servername: u.hostname }) }) : httpRequest({ ...op, createConnection: () => socket });
+    hacer.on("response", res => { let d = ""; res.setEncoding("utf8"); res.on("data", x => d += x); res.on("end", () => { let j = {}; try { j = JSON.parse(d); } catch { /* sin JSON */ } resolve({ status: res.statusCode, json: j }); }); });
+    hacer.on("timeout", () => hacer.destroy(new Error("la Oficina no respondió a tiempo por el túnel")));
+    hacer.on("error", e => reject(Object.assign(new Error(`por el proxy ${describirProxy()}: ${detalleError(e)}`), { code: e.code })));
+    if (body) hacer.write(body);
+    hacer.end();
+  });
+}
+
 async function oficina(ruta, cuerpo) {
   const op = { headers: { "X-Quien": QUIEN, "X-Plugin": `oficina-hacienda/${VERSION}`, ...(TOKEN ? { Authorization: `Bearer ${TOKEN}` } : {}) } };
   if (cuerpo !== undefined) { op.method = "POST"; op.headers["Content-Type"] = "application/json"; op.body = JSON.stringify(cuerpo); }
   let r;
-  try { r = await fetch(URL_BASE + ruta, op); }
-  catch (e) { throw new Error(`No se pudo llegar a la Oficina en ${URL_BASE} (${FUENTE.url}): ${e.message}`); }
-  const j = await r.json().catch(() => ({}));
+  try { r = await pedir(URL_BASE + ruta, op); }
+  catch (e) { throw new Error(`No se pudo llegar a la Oficina en ${URL_BASE} (${FUENTE.url}): ${e.message}. Use la herramienta diagnostico_conexion para ver DNS, proxy y certificado.`); }
+  const j = r.json;
   if (r.status === 401 || r.status === 403) throw new Error(`La Oficina en ${URL_BASE} no aceptó el token (${TOKEN ? `${TOKEN.length} caracteres, tomado de ${FUENTE.token}` : "no hay token configurado"}): ${j.error || `HTTP ${r.status}`}. Tiene que ser exactamente el SERVICIO_TOKEN del servicio, sin espacios ni comillas.`);
-  if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+  if (r.status < 200 || r.status >= 300) throw new Error(j.error || `HTTP ${r.status}`);
   return j;
 }
 
@@ -53,6 +100,7 @@ const HERRAMIENTAS = [
     inputSchema: { type: "object", properties: { compania: { type: "integer" } } } },
   { name: "guardar_ficha_iva", description: "Guarda o actualiza la ficha de IVA de un cliente en la Oficina (no toca Odoo ni el portal): nombre_ovi, factor (0–100, vacío = se calcula), factor_tipo, factor_anio, ventas_sin_iva ({ex: con|sin, '0sd': con|sin}), saldo_favor con saldo_confirmado_en (AAAA-MM) y saldo_fuente, particularidades, notas. Solo con datos que la persona dictó o que se leyeron del portal; las declaraciones abiertas del cliente se recalculan.",
     inputSchema: { type: "object", properties: { compania: { type: "integer" }, nombre_ovi: { type: "string" }, factor: { type: ["number", "null"] }, factor_tipo: { type: "string", enum: ["prorrata", "tarifa reducida", "pleno", "prorrata y tarifa reducida"] }, factor_anio: { type: "string" }, ventas_sin_iva: { type: "object" }, saldo_favor: { type: "number" }, saldo_confirmado_en: { type: "string" }, saldo_fuente: { type: "string" }, particularidades: { type: "object" }, notas: { type: "string" } }, required: ["compania"] } },
+  { name: "diagnostico_conexion", description: "Cuando estado_oficina no llega a la Oficina: dice de dónde se tomó la configuración, si hay proxy de la app de Claude (host y puerto, sin credenciales), si el DNS resuelve el servidor, qué responde el proxy al CONNECT (403 = dominio no permitido en Admin settings → Capabilities) y qué responde la Oficina directo y por el túnel. No muestra el token.", inputSchema: { type: "object", properties: {} } },
   { name: "estado_oficina", description: "Comprueba que la Oficina responde y con qué inquilino y periodo trabaja. Trae además la salud de Odoo, las conexiones (Odoo, API de Claude, correo, plugin), el último fallo del programador y el resumen de la última corrida de cada agente.", inputSchema: { type: "object", properties: {} } },
   { name: "hallazgos", description: "Lo que encontró la última corrida de un agente de la Oficina, sin volver a correrlo: diagnostico (por qué fallan los correos del buzón), recurrentes (servicios que faltaron, montos anormales, gasto registrado dos veces), bancos (conciliaciones atrasadas), documentos (notas de crédito sin ligar, consecutivos), cierre (cuentas puente, IVA del mes), estados (balance y resultados), cambiario, diferidos, depreciacion, cartera (antigüedad, morosos), datos (contactos), extractos, hacienda (declaraciones del periodo), controles (candados, asientos tardíos, salarios, ±15 %, ventas sin costo, capitalización). Devuelve alertas, totales y las listas principales recortadas; con compania (id) filtra las listas a esa compañía.",
     inputSchema: { type: "object", properties: { agente: { type: "string", enum: ["diagnostico", "recurrentes", "bancos", "documentos", "cierre", "estados", "cambiario", "diferidos", "depreciacion", "cartera", "datos", "extractos", "hacienda", "controles"] }, compania: { type: "integer" }, maximo: { type: "integer", description: "filas por lista (20 por omisión)" } }, required: ["agente"] } },
@@ -85,6 +133,17 @@ async function ejecutar(nombre, args = {}) {
     case "registrar_presentacion": { const { id, ...resto } = args; return oficina(`/api/hacienda/${Number(id)}/presentada`, { ...resto, fecha: args.fecha || null }); }
     case "ficha_iva": return args.compania ? oficina(`/api/hacienda/fichas/${Number(args.compania)}`).catch(e => ({ ficha: null, nota: e.message })) : oficina("/api/hacienda/fichas");
     case "guardar_ficha_iva": { const { compania, ...datos } = args; return oficina(`/api/hacienda/fichas/${Number(compania)}`, datos); }
+    case "diagnostico_conexion": {
+      const u = new URL(URL_BASE);
+      const out = { version: VERSION, node: process.version, url: URL_BASE, configuracion: FUENTE, token: TOKEN ? `${TOKEN.length} caracteres` : "ninguno", proxy: describirProxy(), noProxy: SIN_PROXY, usaProxy: Boolean(usaProxy(u.hostname)), ca: { NODE_EXTRA_CA_CERTS: process.env.NODE_EXTRA_CA_CERTS || null, SSL_CERT_FILE: process.env.SSL_CERT_FILE || null, NODE_OPTIONS: process.env.NODE_OPTIONS || null } };
+      try { out.dns = (await lookup(u.hostname)).address; } catch (e) { out.dns = `falla: ${detalleError(e)}${PROXY ? " (normal dentro del entorno de Claude: el DNS lo hace el proxy)" : ""}`; }
+      const probar = async (nombre, f) => { const t0 = Date.now(); try { const r = await f(); out[nombre] = { ok: true, status: r.status, ms: Date.now() - t0, respuesta: r.status === 401 ? "401: el servidor existe y pide token (bien)" : r.status === 200 ? "200" : `HTTP ${r.status}` }; } catch (e) { out[nombre] = { ok: false, ms: Date.now() - t0, error: e.message }; } };
+      await probar("directo", async () => { const ctrl = new AbortController(), t = setTimeout(() => ctrl.abort(), 10_000); try { const r = await fetch(URL_BASE + "/api/estado", { signal: ctrl.signal }); return { status: r.status }; } finally { clearTimeout(t); } });
+      if (PROXY) await probar("porProxy", async () => { const socket = await tunel(u, 10_000); return new Promise((ok, no) => { const req = httpsRequest({ host: u.hostname, port: 443, method: "GET", path: u.pathname.replace(/\/+$/, "") + "/api/estado", headers: { Host: u.host }, createConnection: () => tlsConnect({ socket, servername: u.hostname }), timeout: 10_000 }, res => { res.resume(); ok({ status: res.statusCode }); }); req.on("error", no); req.on("timeout", () => req.destroy(new Error("sin respuesta a tiempo"))); req.end(); }); });
+      await probar("conToken", async () => { const r = await pedir(URL_BASE + "/api/estado", { headers: { Authorization: `Bearer ${TOKEN}`, "X-Plugin": `oficina-hacienda/${VERSION}` } }); return { status: r.status }; });
+      out.lectura = !out.conToken.ok ? "No se llega a la Oficina: vea el error de «directo» y «porProxy». Si porProxy dice 403, el dominio de la Oficina no está permitido en la red de Claude." : out.conToken.status === 401 || out.conToken.status === 403 ? "Se llega a la Oficina pero el token no vale: revise el SERVICIO_TOKEN en el archivo de configuración." : "Todo bien: la Oficina responde con el token.";
+      return out;
+    }
     case "estado_oficina": {
       const e = await oficina("/api/estado"); const h = await oficina("/api/hacienda");
       const conexiones = await oficina("/api/conexiones").catch(() => null);
