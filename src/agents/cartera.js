@@ -93,8 +93,12 @@ export async function ejecutar({ odoo, cfg, log }) {
   for (let i = 0; i < ids.length; i += 500)
     for (const p of await odoo.leer("res.partner", "search_read", [[["id", "in", ids.slice(i, i + 500)]], ["email"]], {})) if (p.email) correos.set(p.id, String(p.email).split(/[;,]/)[0].trim());
   const morosos = [...clientes.values()].filter(c => c.vencido >= minimo).sort((a, b) => b.vencido - a.vencido);
+  // Decisión de Victor (26-nov): por ahora la firma NO cobra por cuenta de sus clientes. Los recordatorios
+  // a los deudores de los clientes solo se redactan si CARTERA_RECORDATORIOS=si; la antigüedad y los
+  // morosos se siguen reportando igual (eso va al cliente, no a su deudor).
+  const redactar = String(cfg.CARTERA_RECORDATORIOS || "").toLowerCase() === "si";
   const recordatorios = [], sinCorreo = [];
-  for (const c of morosos) {
+  for (const c of redactar ? morosos : []) {
     const para = correos.get(c.partnerId);
     if (!para) { sinCorreo.push({ compania: c.compania, companiaId: c.companiaId, cliente: c.cliente, vencido: c.vencido, documentos: c.docs.length }); continue; }
     const cia = ciaDe.get(c.companiaId), monedas = [...new Set(c.docs.map(d => d.moneda))];
@@ -110,7 +114,7 @@ export async function ejecutar({ odoo, cfg, log }) {
   const totales = { companias: filas.length, porCobrar: suma("totalCobrar"), vencidoCobrar: suma("vencidoCobrar"), porPagar: suma("totalPagar"), vencidoPagar: suma("vencidoPagar"),
     clientesMorosos: morosos.length, recordatorios: recordatorios.length, sinCorreo: sinCorreo.length, pagosProximos: pagos.length, notasSinAplicar: notas.length };
   const alertas = [];
-  if (morosos.length) alertas.push({ nivel: "alto", texto: `${morosos.length} clientes con facturas vencidas al ${corte} (₡${colones(totales.vencidoCobrar)}): ${recordatorios.length} recordatorios redactados en Correos para aprobar${sinCorreo.length ? `, ${sinCorreo.length} sin correo en Odoo` : ""}.`,
+  if (morosos.length) alertas.push({ nivel: "alto", texto: `${morosos.length} clientes con facturas vencidas al ${corte} (₡${colones(totales.vencidoCobrar)}): ${redactar ? `${recordatorios.length} recordatorios redactados en Correos para aprobar${sinCorreo.length ? `, ${sinCorreo.length} sin correo en Odoo` : ""}` : "la firma no cobra por cuenta de sus clientes (CARTERA_RECORDATORIOS vacío): no se redactan recordatorios; la antigüedad va al cliente"}.`,
     detalle: morosos.slice(0, 8).map(c => `${c.compania} — ${c.cliente}: ₡${colones(c.vencido)}, ${c.docs.length} facturas, hasta ${c.maxDias} días`) });
   const mas90 = filas.filter(f => f.cobrar["91-180"] + f.cobrar["mas-180"] > 0);
   if (mas90.length) alertas.push({ nivel: "alto", texto: `${mas90.length} compañías con cuentas por cobrar de más de 90 días: revisar si se cobran o se estiman incobrables.`,

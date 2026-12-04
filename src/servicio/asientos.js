@@ -179,3 +179,29 @@ export async function cuentasPorCodigo({ corridas, companiaId, codigos, cache = 
   for (const cod of codigos) { const c = plan.find(x => !x.deprecated && x.code && canon(x.code) === canon(cod)); if (c) out.set(String(cod).trim(), c); }
   return out;
 }
+
+// Regla de la firma (log del 26-nov, corrección 3): un mes entregado no se toca. Un asiento propuesto
+// con fecha en un mes bloqueado en Odoo (candado) o cerrado en la Oficina no entra a la cola: se
+// aparta en r.asientosBloqueados y se avisa para que el contador lo escale. La validación al aplicar
+// seguía rechazándolos, pero no tenían que proponerse.
+export async function apartarBloqueados({ odoo, db, r, log = () => {} }) {
+  let cias = [];
+  try { cias = await odoo.leer("res.company", "search_read", [[], ["name", "fiscalyear_lock_date", "hard_lock_date"]], {}); } catch (e) { log(`sin leer candados: ${e.message}`); return; }
+  const candado = new Map(cias.map(c => [c.id, [c.hard_lock_date, c.fiscalyear_lock_date].filter(Boolean).map(x => String(x).slice(0, 10)).sort().pop() || null]));
+  const cerrado = (cia, mes) => db && db.cierresMes && db.cierresMes(mes).some(c => c.compania_id === cia && c.estado === "cerrado");
+  const quedan = [], fuera = [];
+  for (const a of r.asientosSugeridos) {
+    const fechas = [a.fecha, a.reversa].filter(Boolean).map(f => String(f).slice(0, 10));
+    const c = candado.get(a.companiaId) || null;
+    const motivo = fechas.find(f => c && f <= c) ? `periodo bloqueado en Odoo (candado al ${c})` : fechas.find(f => cerrado(a.companiaId, f.slice(0, 7))) ? `mes ${fechas.find(f => cerrado(a.companiaId, f.slice(0, 7))).slice(0, 7)} cerrado en la Oficina` : null;
+    if (motivo) fuera.push({ ...a, bloqueado: motivo }); else quedan.push(a);
+  }
+  if (!fuera.length) return;
+  r.asientosSugeridos = quedan;
+  r.asientosBloqueados = fuera.map(a => ({ clave: a.clave, companiaId: a.companiaId, compania: a.compania, fecha: a.fecha, referencia: a.referencia, motivo: a.motivo, bloqueado: a.bloqueado, total: r2(a.lineas.reduce((t, l) => t + (Number(l.debito) || 0), 0)) }));
+  const cias2 = new Set(fuera.map(a => a.compania));
+  (r.alertas ||= []).unshift({ nivel: "alto", texto: `${fuera.length} asientos no se proponen porque su fecha cae en un mes ya entregado o bloqueado (${cias2.size} compañías): un mes entregado no se toca; se reporta al contador para que decida (registrar en el mes corriente o reabrir y rehacer los estados).`,
+    detalle: fuera.slice(0, 8).map(a => `${a.compania} — ${a.referencia} (${a.fecha}): ${a.bloqueado}`) });
+  log(`${fuera.length} asientos apartados por candado o mes cerrado`);
+}
+

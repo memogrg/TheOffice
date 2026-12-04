@@ -154,7 +154,7 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
 
   // --- Armar los paquetes
   const ajustesDe = (cia, imp, per) => (db && db.ajustesDeclaracion ? db.ajustesDeclaracion(claveDeclaracion(cia, imp, per)) : null) || {};
-  const paquetes = [], sinClasificar = new Map();
+  const paquetes = [], sinClasificar = new Map(), sinDeclaracion = [];
   const ciasConMovimiento = new Set([...agregados.values()].map(a => a.companiaId));
   for (const [cia, c] of companias) {
     const nombre = c.name;
@@ -191,7 +191,10 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
       exoneraciones: [...(exoUsadas.get(cia) || [])], exoneracionesVencidas: [...(vencidas.get(cia) || [])] } });
     p150.fuentes = lista;                 // para recalcular con otros ajustes sin volver a Odoo
     p150.juez = juezDeReglas(p150);
-    if (ciasConMovimiento.has(cia) || previa) paquetes.push(p150);
+    // Con movimiento, con declaración anterior en la Oficina o con ficha de IVA (inscrita): se prepara, aunque
+    // vaya en cero (el IVA en cero también se declara). Sin nada de eso, se lista como «sin declaración».
+    if (ciasConMovimiento.has(cia) || previa || (ficha && ficha.fuente !== "resumen")) paquetes.push(p150);
+    else sinDeclaracion.push({ companiaId: cia, compania: nombre });
     // 270
     const compras = new Map();
     for (const x of sinClave.filter(x => idDe(x.company_id) === cia)) {
@@ -222,11 +225,12 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
   if (sinClasificar.size) alertas.push({ nivel: "alto", texto: `${sinClasificar.size} compañías usan impuestos que no se reconocen como tarifa de IVA: hay que revisarlos antes de declarar.`, detalle: [...sinClasificar.entries()].slice(0, 8).map(([cia, xs]) => `${companias.get(cia)?.name}: ${xs.slice(0, 3).join(", ")}`) });
   const rojos = paquetes.filter(p => p.juez.semaforo === "rojo");
   if (rojos.length) alertas.push({ nivel: "alto", texto: `${rojos.length} declaraciones en rojo: el juez de reglas las frena.`, detalle: rojos.slice(0, 8).map(p => `${p.compania} ${p.formulario}: ${p.juez.observaciones.find(o => o.nivel === "critico")?.texto || ""}`) });
+  if (sinDeclaracion.length) alertas.push({ nivel: "info", texto: `${sinDeclaracion.length} compañías sin IVA en ${mes} y sin ficha de IVA: no se preparó declaración. Si están inscritas en IVA, declaran en cero: créeles la ficha (pestaña Hacienda) y la próxima corrida las prepara.`, detalle: sinDeclaracion.slice(0, 10).map(x => x.compania) });
   if (!campoMH) alertas.push({ nivel: "info", texto: "Esta instancia no expone el estado de aceptación en Hacienda por documento: el juez no puede revisar rechazos ni compras sin aceptar.", detalle: [] });
   if (!alertas.length) alertas.push({ nivel: "ok", texto: `Sin movimiento en ${mes}.`, detalle: [] });
 
   return {
     agente: meta.nombre, titulo: `Declaraciones de ${mes}`, corrida: new Date().toISOString(), segundos: Math.round((Date.now() - t0) / 100) / 10, llamadasOdoo: odoo.llamadas,
-    mes, totales, paquetes, resumen: paquetes.map(p => ({ impuesto: p.impuesto, compania: p.compania, companiaId: p.companiaId, periodo: p.periodo, semaforo: p.juez.semaforo, pagar: p.totales.pagar ?? null, favor: p.totales.favor ?? null })), alertas
+    mes, totales, sinDeclaracion, paquetes, resumen: paquetes.map(p => ({ impuesto: p.impuesto, compania: p.compania, companiaId: p.companiaId, periodo: p.periodo, semaforo: p.juez.semaforo, pagar: p.totales.pagar ?? null, favor: p.totales.favor ?? null })), alertas
   };
 }

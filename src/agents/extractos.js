@@ -86,6 +86,14 @@ export async function ejecutar({ odoo, cfg, log, db }) {
   const diarios = await odoo.leer("account.journal", "search_read", [[["id", "in", idsDiario]], ["name", "company_id", "default_account_id", "currency_id"]], {});
   const idsCia = [...new Set(diarios.map(d => idDe(d.company_id)))];
   const cias = await odoo.leer("res.company", "search_read", [[["id", "in", idsCia]], ["name", "currency_id"]], {});
+  // La moneda del banco: la del diario, o la de su cuenta contable, o la que trae el extracto (TecnoDEM).
+  // Un banco en dólares con el diario sin moneda se trataba como colones y los montos del extracto (USD)
+  // se comparaban contra balance (CRC): nada calzaba y se proponían asientos en colones por montos en
+  // dólares (log del 26-nov). Con la moneda bien puesta, se compara contra amount_currency y no se
+  // proponen asientos en esas cuentas (se crearían sin moneda).
+  const idsCuenta = [...new Set(diarios.map(d => idDe(d.default_account_id)).filter(Boolean))];
+  const cuentasBanco = idsCuenta.length ? await odoo.leer("account.account", "search_read", [[["id", "in", idsCuenta]], ["currency_id"]], {}).catch(() => []) : [];
+  const monedaCuenta = new Map(cuentasBanco.map(c => [c.id, idDe(c.currency_id) || null]));
   const extractos = db.extractos({ estado: "activo" });
   const estadoAsiento = db.estadoAsientosPorClave("extractos");
   log(`${lineas.length} líneas de extracto en ${diarios.length} cuentas de banco`);
@@ -94,7 +102,11 @@ export async function ejecutar({ odoo, cfg, log, db }) {
   const porDiario = new Map();
   for (const d of diarios) {
     const cia = cias.find(c => c.id === idDe(d.company_id));
-    const enMoneda = Boolean(idDe(d.currency_id)) && idDe(d.currency_id) !== idDe(cia?.currency_id);
+    const monedaCia = idDe(cia?.currency_id), nombreMonedaCia = nombreDe(cia?.currency_id);
+    const monedaDiario = idDe(d.currency_id) || monedaCuenta.get(idDe(d.default_account_id)) || null;
+    const monedaExtracto = extractos.find(x => x.diario_id === d.id)?.moneda || null;
+    const enMoneda = (Boolean(monedaDiario) && monedaDiario !== monedaCia) || (Boolean(monedaExtracto) && Boolean(nombreMonedaCia) && monedaExtracto !== nombreMonedaCia);
+    if (enMoneda && !idDe(d.currency_id)) d.currency_id = [monedaDiario || 0, monedaExtracto || "moneda extranjera"];
     const mias = lineas.filter(l => l.diario_id === d.id);
     const desde = mias[0].fecha, hasta = mias[mias.length - 1].fecha;
     const cuentaId = idDe(d.default_account_id);

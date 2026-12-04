@@ -5,6 +5,7 @@
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { Odoo } from "../odoo.js";
+import { apartarBloqueados } from "./asientos.js";
 import { OdooSimulado } from "../odoo-simulado.js";
 import * as recepcion from "../agents/recepcion.js";
 import * as conciliacion from "../agents/conciliacion.js";
@@ -68,6 +69,7 @@ export class Corridas {
       r = await agente.ejecutar({ odoo, cfg: this.cfg, log, raiz: this.raiz, args, db: this.db });
       r.bitacora = bitacora;
       r.corridaId = corridaId;
+      if (Array.isArray(r.asientosSugeridos) && r.asientosSugeridos.length) await apartarBloqueados({ odoo, db: this.db, r, log });
       const resumen = this.#persistir(quien, corridaId, r, args);
       // Fase 4: lo nuevo de un tipo × compañía con autonomía se aprueba solo (si pasa las validaciones).
       if (CON_AUTONOMIA.includes(quien)) {

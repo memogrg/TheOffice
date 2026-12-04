@@ -134,7 +134,7 @@ function evaluar(it, cia, ctx) {
     }
     case "puente": {
       if (!delMes(ctx.cierre, mes)) return sinDatos("Cierre");
-      const c = (ctx.cierre.cuentas || []).filter(x => x.companiaId === cia.id && ((x.estado === "arrastra" && !x.saldoAFavor) || x.estado === "al-reves"));
+      const c = (ctx.cierre.cuentas || []).filter(x => x.companiaId === cia.id && ((x.estado === "arrastra" && !x.saldoAFavor) || x.estado === "al-reves" || (x.estado === "con-saldo" && x.puente === "salarios")));
       return c.length ? pend(c.map(x => `${x.cuenta}: ${x.estado === "al-reves" ? "al revés" : `₡${colones(x.arrastre)} sin liquidar`}`).join("; ") + ".") : ok();
     }
     case "iva": {

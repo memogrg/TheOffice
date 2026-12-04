@@ -112,3 +112,21 @@ test("Validar un asiento: ni en un mes bloqueado en Odoo ni en un mes cerrado en
   assert.equal(enCeibaFeb.ok, false); assert.match(enCeibaFeb.errores.join(" "), /2026-02 ya está cerrado en la Oficina/);
   assert.equal((await validar(odoo, asiento(1, "2026-03-01"), { db })).ok, true);
 });
+
+test("Un asiento propuesto con fecha en un mes bloqueado en Odoo o cerrado en la Oficina no entra a la cola: se aparta y se avisa", async () => {
+  const { apartarBloqueados } = await import("../src/servicio/asientos.js");
+  const odoo = new OdooSimulado(instancia());
+  const db = new BaseDeDatos(":memory:");
+  db.cerrarMes(1, "Ceiba", "2026-01", "victor", null, {});
+  const l = [{ cuentaId: 50, debito: 1000, credito: 0 }, { cuentaId: 60, debito: 0, credito: 1000 }];
+  const r = { asientosSugeridos: [
+    { clave: "a", companiaId: 2, compania: "Lirio", fecha: "2026-01-31", referencia: "Liquidación de IVA", motivo: "m", lineas: l },      // candado de Odoo al 31 de enero
+    { clave: "b", companiaId: 1, compania: "Ceiba", fecha: "2026-01-15", referencia: "Cargos bancarios", motivo: "m", lineas: l },        // enero cerrado en la Oficina
+    { clave: "c", companiaId: 1, compania: "Ceiba", fecha: "2026-02-28", referencia: "Diferencial", motivo: "m", reversa: "2026-03-01", lineas: l },   // febrero: pasa
+    { clave: "d", companiaId: 2, compania: "Lirio", fecha: "2026-02-10", referencia: "Intereses", motivo: "m", lineas: l }               // después del candado: pasa
+  ], alertas: [] };
+  await apartarBloqueados({ odoo, db, r });
+  assert.deepEqual(r.asientosSugeridos.map(a => a.clave), ["c", "d"]);
+  assert.deepEqual(r.asientosBloqueados.map(a => [a.clave, a.bloqueado]), [["a", "periodo bloqueado en Odoo (candado al 2026-01-31)"], ["b", "mes 2026-01 cerrado en la Oficina"]]);
+  assert.match(r.alertas[0].texto, /2 asientos no se proponen/);
+});

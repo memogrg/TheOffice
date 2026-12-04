@@ -36,8 +36,18 @@ export async function ejecutar({ odoo, cfg, log }) {
   // Tipo de cambio a fin de mes: la tasa de Odoo es «moneda por unidad de moneda de la compañía»;
   // colones por dólar = 1 / tasa. Se toma la última con fecha ≤ fin de mes (global o de la compañía).
   const tasas = await odoo.leerTodo("res.currency.rate", [["name", "<=", fecha]], ["currency_id", "company_id", "name", "rate"]);
-  const tasaDe = (monedaId, ciaId) => tasas.filter(t => idDe(t.currency_id) === monedaId && (!t.company_id || idDe(t.company_id) === ciaId))
-    .sort((a, b) => String(b.name).localeCompare(String(a.name)) || (b.company_id ? 1 : 0) - (a.company_id ? 1 : 0))[0] || null;
+  // Decisión del contador (26-nov): el tipo es el de VENTA del BCCR del último día del mes, no el de Odoo.
+  // Se fija por mes en CAMBIARIO_TASAS («2026-09=458.43;2026-10=…», colones por dólar). Si el mes no
+  // está, se usa el de Odoo y se avisa en cada asiento.
+  const fijas = Object.fromEntries(String(cfg.CAMBIARIO_TASAS || "").split(/[;,\n]/).map(x => x.trim()).filter(Boolean).map(x => { const [m, v] = x.split("="); return [m.trim(), Number(String(v || "").replace(",", "."))]; }).filter(([m, v]) => /^\d{4}-\d{2}$/.test(m) && v > 0));
+  const tasaFija = fijas[mes] || null;
+  const tasaDe = (monedaId, ciaId) => {
+    if (tasaFija && nombreMoneda(monedaId) === "USD") return { rate: 1 / tasaFija, name: fecha, fuente: "BCCR venta (CAMBIARIO_TASAS)" };
+    const t = tasas.filter(t => idDe(t.currency_id) === monedaId && (!t.company_id || idDe(t.company_id) === ciaId))
+      .sort((a, b) => String(b.name).localeCompare(String(a.name)) || (b.company_id ? 1 : 0) - (a.company_id ? 1 : 0))[0] || null;
+    return t ? { ...t, fuente: "Odoo" } : null;
+  };
+  log(tasaFija ? `Tipo de cambio USD del mes: ${tasaFija} (BCCR venta, CAMBIARIO_TASAS)` : "Sin CAMBIARIO_TASAS para este mes: se usa el tipo de Odoo");
 
   // Cuentas con moneda propia (bancos en dólares) y cuentas de clientes y proveedores.
   const conMoneda = await odoo.leerTodo("account.account", [["currency_id", "!=", false]], ["name", "currency_id", "account_type"]);
@@ -83,7 +93,7 @@ export async function ejecutar({ odoo, cfg, log }) {
       if (!t || !t.rate) { sinTasa = true; continue; }
       const tc = 1 / t.rate, revaluado = r2(i.enMoneda * tc), dif = r2(revaluado - i.libros);
       const mon = nombreMoneda(i.monedaId);
-      porMoneda[mon] = { tipoCambio: Math.round(tc * 100) / 100, fechaTasa: t.name };
+      porMoneda[mon] = { tipoCambio: Math.round(tc * 100) / 100, fechaTasa: t.name, fuente: t.fuente };
       if (Math.abs(dif) < minimo) continue;
       const c = info.get(i.cuentaId);
       lineas.push({ cuentaId: i.cuentaId, cuenta: c?.nombre || String(i.cuentaId), partnerId: i.partnerId, descripcion: `Diferencial ${mon} ${mes}${i.partner ? ` · ${i.partner}` : ""}`,
@@ -105,7 +115,7 @@ export async function ejecutar({ odoo, cfg, log }) {
       diarioId: idDe(diario) || null, diario: nombreDe(diario) || null,
       referencia: `Diferencial cambiario no realizado al ${fecha}`,
       motivo: `Revaluación de ${lineas.length - (ganancia ? 1 : 0) - (perdida ? 1 : 0)} saldos en moneda extranjera (${Object.entries(porMoneda).map(([m, v]) => `${m} a ${v.tipoCambio}`).join(", ")}): ganancia ₡${colones(ganancia)}, pérdida ₡${colones(perdida)}. Se revierte el ${reversa}.`,
-      aviso: "El tipo de cambio es el que tiene Odoo a fin de mes; confírmelo con el de referencia del BCCR que usa la compañía.", lineas });
+      aviso: tasaFija ? `Tipo de cambio USD ${tasaFija}: venta del BCCR del último día del mes (CAMBIARIO_TASAS).` : `El tipo de cambio es el que tiene Odoo a fin de mes; la firma usa el de VENTA del BCCR del último día: fíjelo en CAMBIARIO_TASAS (${mes}=…) y vuelva a correr.`, lineas });
   }
   resultado.sort((a, b) => Math.abs(b.neto) - Math.abs(a.neto));
 

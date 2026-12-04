@@ -23,12 +23,12 @@ export const meta = {
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 export function cargarPuentes(archivo = path.join(RAIZ, "data/referencia/cuentas-puente.json")) {
   const j = JSON.parse(fs.readFileSync(archivo, "utf8"));
-  return j.puentes.map(p => ({ ...p, re: new RegExp(p.patron, "i") }));
+  return j.puentes.map(p => ({ ...p, re: new RegExp(p.patron, "i"), reExcluir: p.excluir ? new RegExp(p.excluir, "i") : null }));
 }
 export const sinTildes = s => String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
-export function tipoDePuente(nombre, tipoCuenta, puentes) {
-  const n = sinTildes(nombre);
-  return puentes.find(p => p.tipos.includes(tipoCuenta) && p.re.test(n)) || null;
+export function tipoDePuente(nombre, tipoCuenta, puentes, codigo = "") {
+  const n = sinTildes(nombre), c = String(codigo || "");
+  return puentes.find(p => p.tipos.includes(tipoCuenta) && p.re.test(n) && !(p.reExcluir && (p.reExcluir.test(n) || p.reExcluir.test(c)))) || null;
 }
 
 // Dónde puede caer el IVA de un documento sin que sea un error.
@@ -69,20 +69,23 @@ export async function ejecutar({ odoo, cfg, log }) {
     impuestos.set(t.id, { nombre: t.name, uso: t.type_tax_use });
   // las cuentas de los tipos en que puede haber un puente (unas pocas miles en toda la instancia)
   const tipos = [...new Set(puentes.flatMap(p => p.tipos))];
-  const porNombre = await odoo.leerTodo("account.account", [["account_type", "in", tipos]], ["name", "account_type"]);
+  const porNombre = await odoo.leerTodo("account.account", [["account_type", "in", tipos]], ["name", "account_type", "code"]);
   const cuentasInfo = await leerCuentas(odoo, ivaG.map(x => idDe(x.account_id)));
-  for (const c of porNombre) cuentasInfo.set(c.id, { nombre: String(c.name ?? ""), tipo: c.account_type });
+  for (const c of porNombre) cuentasInfo.set(c.id, { nombre: String(c.name ?? ""), tipo: c.account_type, codigo: c.code || "" });
 
   const candidatas = new Map();   // "cia|cuenta" o "*|cuenta" → puente
   for (const [id, c] of cuentasInfo) {
-    const p = tipoDePuente(c.nombre, c.tipo, puentes);
+    const p = tipoDePuente(c.nombre, c.tipo, puentes, c.codigo);
     if (p) candidatas.set(`*|${id}`, p);
   }
   for (const x of ivaG) {
     const cta = idDe(x.account_id), cia = idDe(x.company_id), imp = impuestos.get(idDe(x.tax_line_id)), c = cuentasInfo.get(cta);
     if (!c || !imp || candidatas.has(`*|${cta}`)) continue;
     if (/^liability/.test(c.tipo)) candidatas.set(`${cia}|${cta}`, puentes.find(p => p.id === "iva"));
-    else if (c.tipo === "asset_current") candidatas.set(`${cia}|${cta}`, imp.uso === "sale" ? puentes.find(p => p.id === "iva") : puentes.find(p => p.id === "iva-credito"));
+    else if (c.tipo === "asset_current") {
+      const p = imp.uso === "sale" ? puentes.find(p => p.id === "iva") : puentes.find(p => p.id === "iva-credito");
+      if (p && !(p.reExcluir && (p.reExcluir.test(sinTildes(c.nombre)) || p.reExcluir.test(String(c.codigo || ""))))) candidatas.set(`${cia}|${cta}`, p);   // una cuenta de proyecto en proceso con IVA no es crédito fiscal
+    }
   }
   const idsCand = [...new Set([...candidatas.keys()].map(k => Number(k.split("|")[1])))];
   log(`${idsCand.length} cuentas puente candidatas`);
@@ -244,7 +247,9 @@ export async function ejecutar({ odoo, cfg, log }) {
   const conBorr = iva.filter(i => i.borradores && (i.borradores.ivaCompras || i.borradores.ivaVentas));
   if (conBorr.length) alertas.push({ nivel: "info", texto: `${conBorr.length} compañías tienen facturas de ${mes} en borrador: su IVA no entra en el cuadre hasta que se publiquen.`,
     detalle: conBorr.sort((a, b) => b.borradores.ivaCompras - a.borradores.ivaCompras).slice(0, 8).map(i => `${i.compania}: ${i.borradores.compras} de compra (IVA ₡${colones(i.borradores.ivaCompras)}), ${i.borradores.ventas} de venta`) });
-  const tr = cuenta("con-saldo");
+  const tr = cuenta("con-saldo").filter(c => c.puente !== "salarios"), sal = cuenta("con-saldo").filter(c => c.puente === "salarios");
+  if (sal.length) alertas.push({ nivel: "alto", texto: `${sal.length} cuentas de salarios por pagar con saldo al cierre de ${mes}: la firma las deja en cero cada mes.`,
+    detalle: sal.slice(0, 8).map(c => `${c.compania} — ${c.cuenta}: ₡${colones(c.saldo)}`) });
   if (tr.length) alertas.push({ nivel: "info", texto: `${tr.length} cuentas transitorias con saldo al cierre de ${mes}: hay partidas sin aplicar.`,
     detalle: tr.slice(0, 8).map(c => `${c.compania} — ${c.cuenta}: ₡${colones(c.saldo)}`) });
   if (favor.length) alertas.push({ nivel: "info", texto: `${favor.length} cuentas de crédito fiscal arrastran saldo: puede ser saldo a favor legítimo; confirmar contra la declaración.`,
@@ -295,7 +300,7 @@ async function contrapartidasUsuales(odoo, objetivo, desde, cuentasInfo) {
 }
 
 export async function sugerirAsientos({ odoo, cuentas, mes, cuentasInfo, log = () => {} }) {
-  const objetivo = cuentas.filter(c => c.estado === "arrastra" && c.periodicidad === 1 && (PAGABLES.has(c.puente) || c.puente === "iva-credito"));
+  const objetivo = cuentas.filter(c => ((c.estado === "arrastra" && c.periodicidad === 1) || (c.estado === "con-saldo" && c.puente === "salarios")) && (PAGABLES.has(c.puente) || c.puente === "iva-credito"));
   const pagables = objetivo.filter(c => PAGABLES.has(c.puente));
   if (!pagables.length) return [];
   const cias = [...new Set(pagables.map(c => c.companiaId))];

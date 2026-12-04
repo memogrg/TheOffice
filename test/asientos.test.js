@@ -19,7 +19,7 @@ test("Cierre sugiere el asiento que liquida lo que arrastra, con la contrapartid
   const sal = r.asientosSugeridos.find(a => a.clave === "cierre|1|101");
   assert.ok(sal, "salarios de la compañía uno");
   assert.equal(sal.fecha, "2026-02-28");
-  assert.deepEqual(sal.lineas.map(l => [l.cuentaId, l.debito, l.credito]), [[101, 1000000, 0], [109, 0, 1000000]]);
+  assert.deepEqual(sal.lineas.map(l => [l.cuentaId, l.debito, l.credito]), [[101, 2000000, 0], [109, 0, 2000000]], "salarios en cero al cierre (regla de la firma): se liquida todo el saldo, no solo lo del mes anterior");
   assert.equal(sal.diarioId, 10, "el diario de los pagos anteriores");
   assert.match(sal.lineas[1].fuente, /2 pagos anteriores/);
   assert.equal(sal.porDefinir, false);

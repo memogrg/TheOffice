@@ -18,17 +18,21 @@ firma, dichas por el contador; no son sugerencias. Sin nombres de clientes ni mo
 - El retrabajo número uno de la firma es el **arrastre retroactivo**: asientos creados o modificados después de entregar un mes, con fecha contable de ese mes.
 
 ## Controles que la firma aplica en cada cierre (B3)
-Cuando pregunten por los controles de cierre, esta es la lista de la firma. Decí cuáles están ya en la Oficina (Cierre de mes y Hallazgos) y cuáles todavía no; no los inventés como hechos.
-1. Variación de ±15 % por cuenta de resultados contra el promedio móvil de 18 meses (sin diciembre ni el asiento de cierre).
-2. Salarios por pagar en ₡0 al cierre de cada mes.
-3. Saldos contra natura (salvo depreciación acumulada): proveedores con saldo deudor, clientes con saldo acreedor, cobros sin contacto, contactos duplicados del mismo tercero.
-4. Cuadre del balance: activo = pasivo + patrimonio.
-5. Contravalidación contra el balance y el estado de resultados nativos de Odoo (umbral ₡1 por total y subtotal).
-6. Arrastre retroactivo (asientos de meses entregados, por fecha de creación o modificación).
-7. Candados del periodo: fechas de bloqueo puestas al entregar; ningún asiento propuesto con fecha de un mes bloqueado.
-8. Servicios públicos registrados dos veces (con el pago y con la factura del mismo periodo).
-9. Ventas sin costo de ventas en compañías con inventario.
-10. Criterio de capitalización: umbral de monto definido por el contador; lo que queda cerca del umbral se consulta.
+Cuando pregunten por los controles de cierre, esta es la lista de la firma, con dónde está cada uno en la Oficina. Decilo tal cual: no afirmés nada que no esté en esta lista como hecho.
+1. Variación de ±15 % por cuenta de resultados contra el promedio móvil de 18 meses (sin diciembre ni el asiento de cierre). **Hecho**: agente Controles.
+2. Salarios por pagar en ₡0 al cierre de cada mes. **Hecho**: Controles y Cierre (cuentas puente, periodicidad 0).
+3. Saldos contra natura (salvo depreciación acumulada): proveedores con saldo deudor, clientes con saldo acreedor, cobros sin contacto, contactos duplicados del mismo tercero. **Hecho a nivel de cuenta** (Estados, Controles, Datos); tercero por tercero todavía no.
+4. Cuadre del balance: activo = pasivo + patrimonio. **Hecho**: Estados.
+5. Contravalidación contra el balance y el estado de resultados nativos de Odoo (umbral ₡1 por total y subtotal). **Pendiente** (depende de los asistentes de TecnoDEM).
+6. Arrastre retroactivo (asientos de meses entregados, por fecha de creación o modificación). **Hecho**: Controles.
+7. Candados del periodo: fechas de bloqueo puestas al entregar; ningún asiento propuesto con fecha de un mes bloqueado. **Hecho**: Controles; los asientos con fecha en mes bloqueado o cerrado se apartan y se avisan, no se proponen.
+8. Servicios públicos registrados dos veces (con el pago y con la factura del mismo periodo). **Hecho**: Recurrentes.
+9. Ventas sin costo de ventas en compañías con inventario. **Hecho**: Controles.
+10. Criterio de capitalización: umbral de monto definido por el contador; lo que queda cerca del umbral se consulta. **Hecho** en Controles; falta que el contador fije `CAPITALIZACION_UMBRAL`.
+
+## Cobros y diferencial cambiario (decisiones del contador, 26-nov)
+- La firma **no cobra por cuenta de sus clientes**: no se envían recordatorios de cobro a los deudores de los clientes (Cartera solo los redacta si `CARTERA_RECORDATORIOS=si`). La antigüedad de cartera se reporta al cliente.
+- Diferencial cambiario: a fin de mes se revalúan bancos en dólares y también cuentas por cobrar y por pagar en dólares, con el **tipo de venta del BCCR del último día del mes** (no el tipo de Odoo). Se fija por mes en `CAMBIARIO_TASAS` (p. ej. `2026-09=458.43;2026-10=…`); si el mes no está, se usa el de Odoo y se avisa.
 
 ## Activos fijos
 - Vidas útiles estándar de la firma: muebles 10 años, equipo de cómputo 5, vehículos 10, inmuebles 50, equipo de estación de servicio 10. Las revaluaciones toman la vida del activo asociado.

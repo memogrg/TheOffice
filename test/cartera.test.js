@@ -42,7 +42,7 @@ test("Tramos de antigüedad", () => {
 });
 
 test("Cartera: antigüedad, morosos, sin correo, pagos próximos, notas sin aplicar y recordatorios", async () => {
-  const r = await cartera.ejecutar({ odoo: new OdooSimulado(instancia()), cfg: { CARTERA_CORTE: "2026-02-28" }, log: () => {} });
+  const r = await cartera.ejecutar({ odoo: new OdooSimulado(instancia()), cfg: { CARTERA_CORTE: "2026-02-28", CARTERA_RECORDATORIOS: "si" }, log: () => {} });
   const c = r.companias[0];
   assert.deepEqual(c.cobrar, { "por-vencer": 100000, "1-30": 250000, "31-60": 500000, "61-90": 0, "91-180": 0, "mas-180": 200000 }, "la nota (−50 000, de hace 27 días) resta en su tramo");
   assert.equal(c.vencidoCobrar, 1000000);
@@ -65,7 +65,7 @@ test("Los recordatorios quedan como borradores en Correos y la corrida siguiente
   const raiz = mkdtempSync(join(tmpdir(), "cartera-"));
   writeFileSync(join(raiz, "sim.json"), JSON.stringify(instancia()));
   const db = new BaseDeDatos(":memory:");
-  const corridas = new Corridas({ db, cfg: { ODOO_SIMULADO: "sim.json", CARTERA_CORTE: "2026-02-28" }, raiz, raizProyecto: RAIZ });
+  const corridas = new Corridas({ db, cfg: { ODOO_SIMULADO: "sim.json", CARTERA_CORTE: "2026-02-28", CARTERA_RECORDATORIOS: "si" }, raiz, raizProyecto: RAIZ });
   const { resultado, resumen } = await corridas.correr("cartera");
   assert.deepEqual(resumen, { recordatorios: 1, obsoletos: 0 });
   assert.equal(resultado.recordatorios[0].html, undefined, "el HTML vive en Correos, no dos veces en la corrida");

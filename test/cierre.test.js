@@ -68,8 +68,9 @@ test("Cierre: saldos sin liquidar, saldo al revés, transitorias, IVA del mes, I
   assert.equal(r.mes, "2026-02");
   assert.deepEqual(r.ventana, ["2026-01", "2026-02"]);
   const de = nombre => r.cuentas.find(c => c.cuenta === nombre && c.companiaId === 1);
-  assert.equal(de("Salarios por pagar").estado, "arrastra");
-  assert.equal(de("Salarios por pagar").arrastre, 1000000);
+  assert.equal(de("Salarios por pagar").estado, "con-saldo", "la firma deja salarios en cero cada mes (periodicidad 0): cualquier saldo al cierre es observación");
+  assert.equal(de("Salarios por pagar").arrastre, 2000000);
+  assert.ok(r.alertas.some(a => /salarios por pagar con saldo/.test(a.texto)));
   assert.equal(de("A pagar CCSS"), undefined, "la CCSS se pagó: no aparece");
   assert.equal(de("IVA por pagar"), undefined, "el IVA de enero se liquidó en febrero");
   assert.equal(de("Créditos por IVA 13%").saldoAFavor, true);
@@ -79,7 +80,8 @@ test("Cierre: saldos sin liquidar, saldo al revés, transitorias, IVA del mes, I
   assert.ok(!r.cuentas.some(c => c.cuenta === "Cargas sociales"), "una cuenta de gasto nunca es puente");
   assert.equal(r.cuentas.find(c => c.companiaId === 2).estado, "sin-registro");
   assert.deepEqual(r.sinRegistro.map(s => s.compania), ["Compañía Dos"]);
-  assert.equal(r.totales.arrastran, 1, "el crédito fiscal se informa aparte");
+  assert.equal(r.totales.arrastran, 0, "el crédito fiscal se informa aparte y los salarios van como «con saldo»");
+  assert.equal(r.totales.transitoriasConSaldo, 2, "transitoria y salarios");
   assert.equal(r.totales.saldoAFavor, 1);
 
   const iva = r.iva.find(i => i.companiaId === 1);
@@ -93,7 +95,7 @@ test("Cierre: saldos sin liquidar, saldo al revés, transitorias, IVA del mes, I
   assert.equal(r.ivaMalUbicado.length, 1);
   assert.equal(r.ivaMalUbicado[0].cuenta, "Ventas de servicios");
   assert.equal(r.totales.difDeclaracion, 1);
-  assert.ok(r.alertas.some(a => /arrastran saldo sin liquidar/.test(a.texto)));
+  assert.ok(r.alertas.some(a => /salarios por pagar con saldo/.test(a.texto)), "con salarios en periodicidad 0 el único arrastre es el crédito fiscal (informativo)");
   assert.ok(r.alertas.some(a => /saldo al revés/.test(a.texto)));
   assert.ok(r.alertas.some(a => /IVA cargado a cuentas que no son de IVA/.test(a.texto)));
 });
