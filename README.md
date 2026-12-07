@@ -53,7 +53,9 @@ contraseñas se guardan con scrypt y sal; mínimo 10 caracteres. El enlace de un
 alternativa (correo si hay SMTP). **La pantalla de entrada no pide el token.** Solo la primera vez, cuando la
 Oficina no tiene ningún contable con contraseña, muestra «Primera vez»: con el token del servicio se crea el primer
 contable (correo, nombre y contraseña propia) y queda dentro; a partir de ahí el token es para la API y el plugin, y
-crear contables o reiniciar contraseñas pide la sesión personal de un contable.
+crear contables o reiniciar contraseñas pide la sesión personal de un contable. Quien administra el servicio
+puede darse de alta sin pedírselo a nadie con `ADMIN_CORREO` (+ `ADMIN_NOMBRE`, `ADMIN_CLAVE`) en las
+variables: al arrancar se crea ese contable con contraseña temporal, que se cambia al entrar.
 
 **Modo ensayo de correo.** Con `CORREO_PRUEBA=alguien@firma.cr`, todo lo que la Oficina enviaría (reclamos de
 Comunicación, recordatorios de Cartera, resumen de Hacienda, enlaces de acceso, reporte diario) va a ese buzón

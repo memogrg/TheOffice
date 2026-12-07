@@ -174,3 +174,16 @@ test("Token personal: cada contable crea el suyo con su sesión, el plugin entra
     assert.equal((await fetch(dos.url + "/api/estado")).status, 401);
   } finally { dos.srv.close(); }
 });
+
+test("Contable de arranque: ADMIN_CORREO crea el contable con contraseña temporal; con contraseña ya puesta no se toca", () => {
+  const db = new BaseDeDatos(":memory:");
+  const a = db.asegurarContable({ correo: "Admin@Firma.cr", nombre: "Admin", clave: "corta" });
+  assert.equal(a.creado, true); assert.equal(a.claveDeVariable, false); assert.match(a.claveTemporal, /^.{12,}$/, "clave corta: se genera una temporal");
+  assert.ok(db.verificarClave("admin@firma.cr", a.claveTemporal)); assert.equal(db.usuarioPorCorreo("admin@firma.cr").clave_temporal, 1);
+  db.cambiarClave(db.usuarioPorCorreo("admin@firma.cr").id, a.claveTemporal, "mi-clave-definitiva", "admin");
+  const b = db.asegurarContable({ correo: "admin@firma.cr", clave: "otra-clave-larga" });
+  assert.equal(b.creado, false); assert.ok(db.verificarClave("admin@firma.cr", "mi-clave-definitiva"), "no pisa la contraseña que la persona ya se puso");
+  const c = db.asegurarContable({ correo: "otro@firma.cr", clave: "clave-de-variable" });
+  assert.equal(c.claveDeVariable, true); assert.equal(c.claveTemporal, null); assert.ok(db.verificarClave("otro@firma.cr", "clave-de-variable"));
+  assert.equal(db.usuarioPorCorreo("otro@firma.cr").clave_temporal, 1, "la de la variable también es temporal: se cambia al entrar");
+});

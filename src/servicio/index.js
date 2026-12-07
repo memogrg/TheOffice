@@ -29,6 +29,12 @@ function crearContexto(inq, varios) {
   const db = new BaseDeDatos(resolve(inq.raiz, c.BASE_DE_DATOS || "data/oficina.db"));
   const purgadas = db.purgarConversaciones(Number(c.DIRECTOR_RETENCION_DIAS || 30));
   if (purgadas) logI(`${purgadas} conversaciones del Director con más de ${c.DIRECTOR_RETENCION_DIAS || 30} días borradas`);
+  if (c.ADMIN_CORREO) {
+    try {
+      const a = db.asegurarContable({ correo: c.ADMIN_CORREO, nombre: c.ADMIN_NOMBRE || null, clave: c.ADMIN_CLAVE || null });
+      if (a && a.creado) logI(`contable de arranque ${a.correo} creado${a.claveDeVariable ? " con la contraseña de ADMIN_CLAVE (temporal: se cambia al entrar)" : `; contraseña temporal (una sola vez): ${a.claveTemporal}`}. Quite ADMIN_CORREO y ADMIN_CLAVE de las variables cuando ya haya entrado.`);
+    } catch (e) { logI(`contable de arranque: ${e.message}`); }
+  }
   const prefijo = inq.unico || inq.dominio ? "" : `/t/${inq.id}`;
   const corridas = new Corridas({ db, cfg: c, raiz: inq.raiz, raizProyecto: RAIZ, marca: inq, prefijo, log: logI });
   const programador = new Programador({ corridas, db, cfg: c, log: logI });

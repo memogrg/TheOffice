@@ -1347,6 +1347,21 @@ export class BaseDeDatos {
   }
   cerrarSesion(idHash) { this.correr("DELETE FROM sesiones WHERE id=?", idHash); }
 
+  // Contable de arranque: ADMIN_CORREO (+ ADMIN_NOMBRE, ADMIN_CLAVE) en las variables del servicio crea o
+  // reactiva ese contable al arrancar, con contraseña temporal (la de ADMIN_CLAVE si tiene 10+ caracteres;
+  // si no, una generada que se devuelve UNA vez para el registro del servicio). Si ya existe con contraseña,
+  // no se toca: es para que quien administra el servicio entre sin pedirle el alta a nadie.
+  asegurarContable({ correo, nombre = null, clave = null }) {
+    const c = String(correo || "").trim().toLowerCase();
+    if (!c) return null;
+    const existe = this.usuarioPorCorreo(c);
+    if (existe && existe.activo && existe.rol === "contable" && existe.clave_hash) return { correo: c, creado: false };
+    const u = this.crearUsuario({ correo: c, nombre, rol: "contable", quien: "arranque (ADMIN_CORREO)" });
+    const propia = String(clave || "").length >= 10;
+    const temporal = propia ? (this.ponerClave(u.id, clave, { temporal: true, quien: "arranque (ADMIN_CORREO)" }), null) : this.claveTemporal(u.id, "arranque (ADMIN_CORREO)");
+    return { correo: c, creado: true, claveTemporal: temporal, claveDeVariable: propia };
+  }
+
   // --- tokens personales para el plugin y la API: cada persona crea el suyo en la app (se muestra una vez),
   // la Oficina guarda solo el hash, y lo que haga con él queda auditado con su nombre. Se revocan uno a uno.
   crearTokenApi(usuarioId, nombre, quien) {
