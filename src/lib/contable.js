@@ -52,6 +52,25 @@ export function mesAEvaluar(cfg, pedido, ultimas) {
 }
 
 // Lee nombre y tipo de las cuentas indicadas (en lotes).
+// Los códigos de cuenta en Odoo 18 dependen de la compañía: leídos con todas las compañías en el contexto,
+// «code» viene vacío para las cuentas que no son de la primera. Se leen compañía por compañía
+// (una llamada por cada una) y se devuelve id → código. Con Odoo simulado o sin compañías, lo que haya.
+export async function codigosDeCuentas(odoo, { companias = null, dominio = [], log = () => {} } = {}) {
+  const out = new Map();
+  let cias = companias;
+  if (!cias) { try { cias = (await odoo.leer("res.company", "search_read", [[], ["id"]], {})).map(c => c.id); } catch { cias = []; } }
+  let permitidas = null;
+  try { permitidas = typeof odoo.companiasPermitidas === "function" ? await odoo.companiasPermitidas() : null; } catch { permitidas = null; }
+  if (permitidas) cias = cias.filter(c => permitidas.includes(c));
+  for (const cia of cias) {
+    try {
+      const lote = await odoo.leerTodo("account.account", [...dominio, ["company_ids", "in", [cia]]], ["code"], { context: { allowed_company_ids: [cia] } });
+      for (const c of lote) if (c.code && !out.has(c.id)) out.set(c.id, String(c.code));
+    } catch (e) { log(`códigos de cuenta de la compañía ${cia}: ${e.message}`); }
+  }
+  return out;
+}
+
 export async function leerCuentas(odoo, ids) {
   const out = new Map(), lista = [...new Set(ids)].filter(Boolean);
   for (let i = 0; i < lista.length; i += 1000) {

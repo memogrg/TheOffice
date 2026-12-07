@@ -45,6 +45,7 @@ function instancia() {
       mv(C1, "DIC/1", "2025-12-05", "2025-12-06 09:00:00", "2026-01-25 09:00:00"),        // diciembre tocado el 25 de enero: tardío
       mv(C2, "ENE/9", "2026-01-15", "2026-02-27 09:00:00", "2026-02-27 09:00:00"),        // Lirio: tardío también (el candado se puso después)
       mv(C1, "FEB/1", "2026-02-10", "2026-03-10 09:00:00", "2026-03-10 09:00:00"),        // el mes evaluado no se revisa
+      mv(C1, "FAC/7", "2026-01-18", "2026-01-18 09:00:00", "2026-03-05 09:00:00", { move_type: "out_invoice", payment_state: "paid" }),   // factura cobrada en marzo: no es retrabajo
       ...facturas
     ],
     "account.move.line": lineas
@@ -64,6 +65,8 @@ test("Controles: candados, asientos tardíos por mes, salarios con saldo, cobros
   assert.equal(retro["Ceiba|2026-01"].ultimaModificacion, "2026-03-01 15:30"); assert.equal(retro["Ceiba|2026-01"].corteReal, false);
   assert.equal(retro["Ceiba|2025-12"].asientos, 1); assert.equal(retro["Lirio|2026-01"].asientos, 1);
   assert.equal(r.totales.retroactivos, 4); assert.ok(!r.retroactivos.some(g => g.mes === "2026-02"));
+  assert.equal(r.totales.cobradosDespues, 1, "la factura de enero cobrada en marzo se cuenta aparte"); assert.equal(retro["Ceiba|2026-01"].cobradosDespues, 1);
+  assert.ok(r.alertas.find(a => /creados o modificados después/.test(a.texto)).detalle.some(d => /1 facturas .*cobro o pago posterior/.test(d)));
   // salarios: solo Ceiba
   assert.deepEqual(r.salarios.map(s => [s.compania, s.saldo]), [["Ceiba", 450000]]);
   // cobros sin contacto

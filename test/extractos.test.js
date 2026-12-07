@@ -254,7 +254,12 @@ test("Los extractos que ya están en el módulo de conciliación de TecnoDEM se 
   const { resultado: r } = await corridas.correr("extractos");
   assert.equal(r.totales.tecnodem, 3, "las tres líneas del banco; la de caja no");
   const [e] = db.extractos();
-  assert.equal(e.formato, "tecnodem"); assert.equal(e.archivo, "bcr-feb.xlsx"); assert.equal(e.saldo_final, 961093); assert.equal(e.movimientos, 3);
+  assert.equal(e.formato, "tecnodem"); assert.equal(e.archivo, "bcr-feb.xlsx"); assert.equal(e.movimientos, 3);
+  // bank_balance de TecnoDEM es el neto de las líneas, no el saldo del banco: no se guarda como saldo ni se compara contra libros
+  assert.equal(e.saldo_final, null);
+  const banco = r.bancos.find(b => b.diarioId === e.diario_id);
+  assert.equal(banco.saldoExtracto, null); assert.equal(banco.sinExplicar, null);
+  assert.ok(!r.alertas.some(a => /diferencia entre el extracto y los libros/.test(a.texto)), "sin saldo de banco no hay descuadre que reportar");
   const ls = db.lineasExtracto({});
   assert.equal(ls.find(l => l.descripcion === "PAGO PROVEEDOR XYZ").estado, "en-libros");
   assert.equal(ls.find(l => l.descripcion === "PAGO PROVEEDOR XYZ").externo.conciliada, true);

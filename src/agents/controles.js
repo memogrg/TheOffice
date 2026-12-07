@@ -64,7 +64,7 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
     let movs;
     try {
       movs = await odoo.leerTodo("account.move", [["state", "=", "posted"], ["date", ">=", d], ["date", "<", h], ["write_date", ">", corteGenerico.slice(0, 10)]],
-        ["name", "date", "create_date", "write_date", "company_id", "journal_id", "amount_total", "move_type", "write_uid"]);
+        ["name", "date", "create_date", "write_date", "company_id", "journal_id", "amount_total", "move_type", "write_uid", "payment_state"]);
     } catch (e) { log(`Sin leer asientos tardíos de ${m}: ${e.message}`); continue; }
     for (const x of movs) {
       const cia = idDe(x.company_id);
@@ -72,7 +72,11 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
       const creado = String(x.create_date || ""), modificado = String(x.write_date || "");
       if (!(modificado > corte)) continue;
       const k = `${cia}|${m}`;
-      const g = retro.get(k) || { companiaId: cia, compania: nombreCia.get(cia) || nombreDe(x.company_id), mes: m, corte: corte.slice(0, 16).replace("T", " "), corteReal: cerrados.has(k), asientos: 0, creadosTarde: 0, modificadosTarde: 0, monto: 0, ultimaModificacion: null, ejemplos: [] };
+      const g = retro.get(k) || { companiaId: cia, compania: nombreCia.get(cia) || nombreDe(x.company_id), mes: m, corte: corte.slice(0, 16).replace("T", " "), corteReal: cerrados.has(k), asientos: 0, creadosTarde: 0, modificadosTarde: 0, cobradosDespues: 0, monto: 0, ultimaModificacion: null, ejemplos: [] };
+      // Una factura ya cobrada o pagada cuya única novedad tras la entrega es el pago (write_date la mueve el
+      // estado de pago) no es retrabajo contable: se cuenta aparte y no suma al arrastre.
+      const cobroDespues = creado <= corte && x.move_type !== "entry" && ["paid", "in_payment", "partial"].includes(String(x.payment_state || ""));
+      if (cobroDespues) { g.cobradosDespues++; retro.set(k, g); continue; }
       g.asientos++; g.monto += Math.abs(Number(x.amount_total) || 0);
       if (creado > corte) g.creadosTarde++; else g.modificadosTarde++;
       if (!g.ultimaModificacion || modificado > g.ultimaModificacion) g.ultimaModificacion = modificado;
@@ -80,7 +84,8 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
       retro.set(k, g);
     }
   }
-  const retroactivos = [...retro.values()].map(g => ({ ...g, monto: r2(g.monto), ultimaModificacion: g.ultimaModificacion?.slice(0, 16).replace("T", " ") || null })).sort((a, b) => b.asientos - a.asientos);
+  const retroactivos = [...retro.values()].filter(g => g.asientos > 0).map(g => ({ ...g, monto: r2(g.monto), ultimaModificacion: g.ultimaModificacion?.slice(0, 16).replace("T", " ") || null })).sort((a, b) => b.asientos - a.asientos);
+  const cobradosDespues = [...retro.values()].reduce((t, g) => t + g.cobradosDespues, 0);
 
   // --- Salarios por pagar en cero al cierre
   const saldos = await sumarPorCuenta(odoo, [["date", "<", hM]], { campos: ["balance:sum"] });
@@ -171,13 +176,14 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
 
   const sinCandado = candados.filter(c => c.estado === "sin-candado"), atrasados = candados.filter(c => c.estado === "atrasado");
   const totales = { mes, companias: cias.length, sinCandado: sinCandado.length, candadosAtrasados: atrasados.length, candadosAlDia: candados.length - sinCandado.length - atrasados.length,
-    retroactivos: retroactivos.reduce((t, g) => t + g.asientos, 0), companiasConRetroactivos: new Set(retroactivos.map(g => g.companiaId)).size,
+    retroactivos: retroactivos.reduce((t, g) => t + g.asientos, 0), companiasConRetroactivos: new Set(retroactivos.map(g => g.companiaId)).size, cobradosDespues,
     salariosConSaldo: salarios.length, sinContacto: sinContacto.reduce((t, x) => t + x.lineas, 0), variaciones: variaciones.length, diaEntrega: dia, mesesRevisados: atras,
     ventasSinCosto: ventasSinCosto.length, capitalizacionUmbral: umbralCap || null, gastoSobreUmbral: capCuenta("gasto-sobre-umbral"), activoBajoUmbral: capCuenta("activo-bajo-umbral"), cercaDelUmbral: capCuenta("cerca-del-umbral") };
 
   const alertas = [];
   if (retroactivos.length) alertas.push({ nivel: "alto", texto: `${totales.retroactivos} asientos de meses ya entregados fueron creados o modificados después de la entrega (${totales.companiasConRetroactivos} compañías, últimos ${atras} meses). Cada uno obliga a rehacer los estados de ese mes y los siguientes.`,
-    detalle: retroactivos.slice(0, 8).map(g => `${g.compania} ${g.mes}: ${g.asientos} (${g.creadosTarde} creados tarde, ${g.modificadosTarde} modificados), último el ${g.ultimaModificacion}`) });
+    detalle: [...retroactivos.slice(0, 8).map(g => `${g.compania} ${g.mes}: ${g.asientos} (${g.creadosTarde} creados tarde, ${g.modificadosTarde} modificados), último el ${g.ultimaModificacion}`),
+      ...(cobradosDespues ? [`Aparte: ${cobradosDespues} facturas de esos meses cuya única novedad es el cobro o pago posterior (no cuentan como retrabajo).`] : [])] });
   if (sinCandado.length || atrasados.length) alertas.push({ nivel: "alto", texto: `${sinCandado.length} compañías sin fecha de bloqueo y ${atrasados.length} con el candado atrasado (debería estar al ${esperado}). Sin candado, cualquier asiento puede caer en un mes ya entregado.`,
     detalle: [...sinCandado.slice(0, 5).map(c => `${c.compania}: sin candado`), ...atrasados.slice(0, 5).map(c => `${c.compania}: candado al ${c.candado}`)] });
   if (salarios.length) alertas.push({ nivel: "alto", texto: `${salarios.length} cuentas de salarios por pagar con saldo al cierre de ${mes}: la firma las cierra en cero cada mes.`,

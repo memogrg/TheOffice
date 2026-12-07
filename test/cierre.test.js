@@ -46,7 +46,10 @@ test("Cierre: saldos sin liquidar, saldo al revés, transitorias, IVA del mes, I
     { id: 106, name: "Retenciones por pagar", account_type: "liability_current" },
     { id: 107, name: "Ventas de servicios", account_type: "income" },
     { id: 108, name: "Cargas sociales", account_type: "expense" },
-    { id: 109, name: "Bancos", account_type: "asset_cash" }
+    { id: 109, name: "Bancos", account_type: "asset_cash" },
+    // proyecto en proceso: recibe IVA de compras (se capitaliza) pero NO es crédito fiscal; se reconoce por el código,
+    // que en Odoo 18 solo se ve con la compañía en el contexto (aquí: company_ids + code)
+    { id: 110, name: "PC-141 Scape Sabana", account_type: "asset_current", code: "1.01.17.141", company_ids: [1] }
   ];
   const datos = libro(cuentas, [
     ["2026-01-31", 101, -1000000], ["2026-02-28", 101, -1000000],                 // salarios de enero sin pagar
@@ -57,8 +60,10 @@ test("Cierre: saldos sin liquidar, saldo al revés, transitorias, IVA del mes, I
     ["2026-02-25", 106, 20000],                                                    // retención pagada sin provisión
     ["2026-02-20", 107, -13000, { impuesto: VENTA }],                               // IVA de venta a una cuenta de ingreso
     ["2026-02-28", 108, 300000], ["2026-02-28", 109, -100],
-    ["2026-01-15", 103, -50000, { cia: CIA2, impuesto: VENTA }]                     // la compañía dos no registró febrero
+    ["2026-01-15", 103, -50000, { cia: CIA2, impuesto: VENTA }],                    // la compañía dos no registró febrero
+    ["2026-01-12", 110, 900000, { impuesto: COMPRA }], ["2026-02-12", 110, 700000, { impuesto: COMPRA }]   // IVA capitalizado en el proyecto
   ]);
+  datos["res.company"] = [{ id: 1, name: "Compañía Uno" }, { id: 2, name: "Compañía Dos" }];
   datos["account.tax"] = [{ id: 1, name: "IVA 13% ventas", type_tax_use: "sale" }, { id: 2, name: "IVA 13% compras", type_tax_use: "purchase" }];
   datos["account.move"] = [{ id: 1, company_id: CIA, state: "draft", move_type: "in_invoice", invoice_date: "2026-02-27", amount_tax: 6500 }];
   datos["tecnodem_iva_reporter.vat_report"] = [{ id: 1, company_id: CIA, init_date: "2026-02-01", end_date: "2026-02-28", state: "done", total_vat_sale: 130000, total_vat_purchase: 40000 }];
@@ -75,6 +80,7 @@ test("Cierre: saldos sin liquidar, saldo al revés, transitorias, IVA del mes, I
   assert.equal(de("IVA por pagar"), undefined, "el IVA de enero se liquidó en febrero");
   assert.equal(de("Créditos por IVA 13%").saldoAFavor, true);
   assert.equal(de("Créditos por IVA 13%").arrastre, 40000);
+  assert.equal(de("PC-141 Scape Sabana"), undefined, "la cuenta de proyecto (1.01.17) con IVA capitalizado no es crédito fiscal: la excluye el código");
   assert.equal(de("Cuenta transitoria").estado, "con-saldo");
   assert.equal(de("Retenciones por pagar").estado, "al-reves");
   assert.ok(!r.cuentas.some(c => c.cuenta === "Cargas sociales"), "una cuenta de gasto nunca es puente");

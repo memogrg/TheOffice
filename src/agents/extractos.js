@@ -63,9 +63,12 @@ async function traerDeTecnoDEM({ odoo, db, cfg, log }) {
     if (!movimientos.length) continue;
     const referencia = `tecnodem:${r.id}`;
     const existente = db.extractoPorReferencia(referencia);
-    if (existente) { nuevas += db.agregarLineasExtracto(existente.id, movimientos, { hasta: r.end_date, saldoFinal: r.bank_balance ?? null }).nuevos; continue; }
+    // Ojo: en TecnoDEM «bank_balance» no es el saldo del banco sino el neto de las líneas de esa conciliación
+    // (con signo invertido), y «end_balance»/«book_balance» es el saldo en libros: no hay saldo de extracto
+    // independiente que comparar contra libros. Se deja sin saldo; la comparación queda para extractos subidos.
+    if (existente) { nuevas += db.agregarLineasExtracto(existente.id, movimientos, { hasta: r.end_date, saldoFinal: null }).nuevos; continue; }
     const x = db.registrarExtracto({ companiaId: idDe(r.company_id), compania: nombreDe(r.company_id), diarioId: d.id, diario: d.name, cuentaId: idDe(d.default_account_id), moneda: nombreDe(r.currency_id) || nombreDe(d.currency_id) || null,
-      archivo: r.name_file || r.name, formato: "tecnodem", desde: movimientos[0].fecha, hasta: r.end_date, saldoInicial: null, saldoFinal: r.bank_balance ?? null, cuadra: null, referencia }, movimientos, "agente:extractos");
+      archivo: r.name_file || r.name, formato: "tecnodem", desde: movimientos[0].fecha, hasta: r.end_date, saldoInicial: null, saldoFinal: null, cuadra: null, referencia }, movimientos, "agente:extractos");
     nuevas += x.nuevos; extractosNuevos++;
   }
   log(`TecnoDEM: ${recs.length} conciliaciones desde hace ${meses} meses, ${extractosNuevos} extractos nuevos, ${nuevas} movimientos nuevos${sinDiario ? `, ${sinDiario} conciliaciones de cuentas que no son de un diario de banco` : ""}`);
@@ -125,7 +128,9 @@ export async function ejecutar({ odoo, cfg, log, db }) {
     const usadosL = new Map(), usadosA = new Set();
     for (const p of pares) if (!usadosL.has(p.l.id) && !usadosA.has(p.a.id)) { usadosL.set(p.l.id, p); usadosA.add(p.a.id); }
     // registrado en libros dentro del periodo del extracto y que el banco no muestra (partidas en tránsito)
-    const transito = apuntes.filter(a => !usadosA.has(a.id) && a.date >= desde && a.date <= hasta && a.parent_state === "posted")
+    // En bancos en moneda, un apunte con 0 en la moneda es la revaluación (diferencial cambiario): no es un
+    // movimiento del banco y no está «en tránsito».
+    const transito = apuntes.filter(a => !usadosA.has(a.id) && a.date >= desde && a.date <= hasta && a.parent_state === "posted" && Math.abs(valor(a)) > 0.005)
       .map(a => ({ fecha: a.date, asiento: nombreDe(a.move_id), detalle: a.name || a.ref || "", tercero: nombreDe(a.partner_id) || null, monto: valor(a) }));
     porDiario.set(d.id, { d, cia, enMoneda, cuentaId, mias, usadosL, transito, desde, hasta });
   }
@@ -234,7 +239,7 @@ export async function ejecutar({ odoo, cfg, log, db }) {
   for (const x of porDiario.values()) {
     const ls = x.mias.map(l => ({ ...l, ...estadoDe.get(l.id) }));
     const cuenta = e => ls.filter(l => l.estado === e).length;
-    const ult = extractos.filter(e => e.diario_id === x.d.id && e.saldo_final != null).sort((a, b) => String(b.hasta).localeCompare(String(a.hasta)) || b.id - a.id)[0];
+    const ult = extractos.filter(e => e.diario_id === x.d.id && e.saldo_final != null && e.formato !== "tecnodem").sort((a, b) => String(b.hasta).localeCompare(String(a.hasta)) || b.id - a.id)[0];
     let saldoLibros = null;
     if (ult && x.cuentaId) {
       const g = await odoo.leer("account.move.line", "read_group", [[["account_id", "=", x.cuentaId], ["parent_state", "=", "posted"], ["date", "<=", ult.hasta]], ["balance:sum", "amount_currency:sum"], ["account_id"]], { lazy: false });

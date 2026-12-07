@@ -13,7 +13,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { sumarMeses } from "../lib/meses.js";
-import { idDe, nombreDe, r2, rangoMes, mesesHasta, lado, sumarPorCuenta, ultimaFechaPorCompania, mesAEvaluar, leerCuentas, colones } from "../lib/contable.js";
+import { idDe, nombreDe, r2, rangoMes, mesesHasta, lado, sumarPorCuenta, ultimaFechaPorCompania, mesAEvaluar, leerCuentas, codigosDeCuentas, colones } from "../lib/contable.js";
 
 export const meta = {
   id: "cierre", nombre: "CIERRE", puesto: "Revisa cuentas puente e IVA del mes",
@@ -70,8 +70,12 @@ export async function ejecutar({ odoo, cfg, log }) {
   // las cuentas de los tipos en que puede haber un puente (unas pocas miles en toda la instancia)
   const tipos = [...new Set(puentes.flatMap(p => p.tipos))];
   const porNombre = await odoo.leerTodo("account.account", [["account_type", "in", tipos]], ["name", "account_type", "code"]);
+  // El código depende de la compañía (Odoo 18): leído así viene vacío salvo para la primera; se completa por compañía,
+  // porque la exclusión «1.01.17 = proyectos en proceso» se decide por código (una cuenta «PC-141 …» no dice «proyecto»).
+  const codigos = await codigosDeCuentas(odoo, { dominio: [["account_type", "in", tipos]], log });
   const cuentasInfo = await leerCuentas(odoo, ivaG.map(x => idDe(x.account_id)));
-  for (const c of porNombre) cuentasInfo.set(c.id, { nombre: String(c.name ?? ""), tipo: c.account_type, codigo: c.code || "" });
+  for (const c of porNombre) cuentasInfo.set(c.id, { nombre: String(c.name ?? ""), tipo: c.account_type, codigo: c.code || codigos.get(c.id) || "" });
+  for (const [id, c] of cuentasInfo) if (!c.codigo && codigos.has(id)) c.codigo = codigos.get(id);
 
   const candidatas = new Map();   // "cia|cuenta" o "*|cuenta" → puente
   for (const [id, c] of cuentasInfo) {
@@ -149,6 +153,8 @@ export async function ejecutar({ odoo, cfg, log }) {
   // 3. Cuadre de IVA por compañía y mes (documentos publicados).
   const ivaMeses = new Map();
   const malUbicado = new Map();
+  const pCredito = puentes.find(p => p.id === "iva-credito");
+  const excluidaIva = c => Boolean(pCredito && pCredito.reExcluir && c.tipo === "asset_current" && (pCredito.reExcluir.test(sinTildes(c.nombre || "")) || pCredito.reExcluir.test(String(c.codigo || ""))));
   for (const m of serieMeses) {
     const [d, h] = rangoMes(m);
     const g = await odoo.leer("account.move.line", "read_group",
@@ -161,7 +167,9 @@ export async function ejecutar({ odoo, cfg, log }) {
       const v = ivaMeses.get(k) || { companiaId: cia, compania: nombreDe(x.company_id), mes: m, debito: 0, credito: 0, noAcreditable: 0, malUbicado: 0 };
       const bal = Number(x.balance) || 0;
       if (imp.uso === "sale") v.debito += -bal;
-      else if (imp.uso === "purchase") { if (/^expense/.test(c.tipo)) v.noAcreditable += bal; else v.credito += bal; }
+      // IVA de compras a gasto, o a una cuenta de activo excluida como puente (proyecto en proceso 1.01.17: se
+      // capitaliza con la obra), no es crédito del mes: va como no acreditable.
+      else if (imp.uso === "purchase") { if (/^expense/.test(c.tipo) || excluidaIva(c)) v.noAcreditable += bal; else v.credito += bal; }
       if (PERMITIDAS[imp.uso] && !PERMITIDAS[imp.uso].has(c.tipo)) {
         v.malUbicado += Math.abs(bal);
         const km = `${cia}|${idDe(x.tax_line_id)}|${cta}`;
