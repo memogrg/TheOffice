@@ -31,6 +31,9 @@ test("sin INQUILINOS hay uno solo con las variables globales y la raíz del proy
   assert.equal(u.unico, true);
   assert.equal(u.raiz, "/p");
   assert.deepEqual(u.cfg, { ODOO_URL: "https://x", SMTP_HOST: "s" }, "solo pasan las variables de la app");
+  // las variables nuevas también pasan (ADMIN_CORREO no llegaba al arranque y el contable nunca se creaba)
+  const [v] = cargarInquilinos({ ADMIN_CORREO: "a@b.cr", ADMIN_CLAVE: "x", CAPITALIZACION_UMBRAL: "500000", TIPO_CAMBIO_API: "http://t", VIDAS_FIRMA: "y" }, "/p");
+  assert.deepEqual(Object.keys(v.cfg).sort(), ["ADMIN_CLAVE", "ADMIN_CORREO", "CAPITALIZACION_UMBRAL", "TIPO_CAMBIO_API", "VIDAS_FIRMA"]);
 });
 
 test("con INQUILINOS cada uno hereda lo global y pisa con su prefijo; se crea su raíz con roster y reglas", () => {
