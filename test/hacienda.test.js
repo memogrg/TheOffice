@@ -298,6 +298,9 @@ test("El servidor MCP del plugin habla con la Oficina: lista pendientes, registr
     // v0.4: la Oficina en solo lectura desde el Claude de quien declara
     const est = JSON.parse((await pedir(20, "tools/call", { name: "estado_oficina", arguments: {} })).result.content[0].text);
     assert.ok(est.conexiones && est.conexiones.odoo && est.ultimasCorridas && est.ultimasCorridas.hacienda, JSON.stringify(est).slice(0, 300));
+    const dg = JSON.parse((await pedir(40, "tools/call", { name: "diagnostico_conexion", arguments: {} })).result.content[0].text);
+    assert.ok(dg.ca && typeof dg.ca.modo === "string" && dg.conToken && dg.conToken.ok, "diagnóstico: certificados cargados y la Oficina responde: " + JSON.stringify(dg));
+    assert.equal(dg.certificado, undefined, "sin https no hay certificado que leer");
     const hzc = est.ultimasCorridas.hacienda;
     assert.ok(hzc.totales && Array.isArray(hzc.alertas) && hzc.alertas.every(a => a.texto && !("detalle" in a)), "las corridas van resumidas: alertas sin detalle");
     assert.ok(JSON.stringify(est).length < 8000, "estado_oficina es corto: " + JSON.stringify(est).length);

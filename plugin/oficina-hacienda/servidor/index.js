@@ -16,10 +16,11 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
-import { connect as tlsConnect } from "node:tls";
+import tls, { connect as tlsConnect } from "node:tls";
 import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
 
-const VERSION = "0.5.2";
+const VERSION = "0.5.3";
 const RUTA_CONFIG = join(homedir(), "oficina-hacienda.json");
 function leerConfig() {
   try { return existsSync(RUTA_CONFIG) ? JSON.parse(readFileSync(RUTA_CONFIG, "utf8")) : {}; } catch { return {}; }
@@ -42,7 +43,38 @@ const PROXY = (() => { const v = process.env.https_proxy || process.env.HTTPS_PR
 const SIN_PROXY = String(process.env.no_proxy || process.env.NO_PROXY || "").split(",").map(x => x.trim()).filter(Boolean);
 const usaProxy = host => PROXY && !SIN_PROXY.some(p => host === p || host.endsWith("." + p.replace(/^\./, "")) || p === "*");
 const describirProxy = () => (PROXY ? `${PROXY.protocol}//${PROXY.hostname}:${PROXY.port}` : null);
+// Certificados: la app de Claude no le pasa al plugin NODE_OPTIONS ni NODE_EXTRA_CA_CERTS, y en algunas
+// PCs un antivirus o filtro de red interpone su propio certificado en las conexiones de la app (Node solo
+// confía en su lista propia → UNABLE_TO_VERIFY_LEAF_SIGNATURE). Desde v0.5.3 el servidor confía además en
+// los certificados del sistema (Windows/macOS) cuando Node lo permite (22.19+, 24.5+), sin variables.
+const CA = (() => {
+  const r = { sistema: 0, extra: 0, modo: "solo los de Node" };
+  try {
+    if (typeof tls.getCACertificates !== "function" || typeof tls.setDefaultCACertificates !== "function") { r.modo = `Node ${process.version} no permite cargar los del sistema (hace falta 22.19 o 24.5)`; return r; }
+    const sistema = tls.getCACertificates("system"), extra = tls.getCACertificates("extra");
+    r.sistema = sistema.length; r.extra = extra.length;
+    tls.setDefaultCACertificates([...new Set([...tls.getCACertificates("bundled"), ...sistema, ...extra])]);
+    r.modo = "los de Node + los del sistema";
+  } catch (e) { r.modo = `no se pudieron cargar los del sistema: ${e.message}`; }
+  return r;
+})();
 const detalleError = e => { const c = e && e.cause ? e.cause : e; return [c?.code, c?.message].filter(Boolean).join(" ") || e?.message || String(e); };
+
+// Lee el certificado que llega (directo o por el túnel) sin validarlo: emisor, sujeto, cadena y si Node lo acepta.
+async function certificadoDe(u, timeoutMs = 10_000) {
+  const socket = usaProxy(u.hostname) ? await tunel(u, timeoutMs) : null;
+  return new Promise((resolve, reject) => {
+    const op = { ...(isIP(u.hostname) ? {} : { servername: u.hostname }), rejectUnauthorized: false, timeout: timeoutMs, ...(socket ? { socket } : { host: u.hostname, port: Number(u.port) || 443 }) };
+    const s = tlsConnect(op, () => {
+      const c = s.getPeerCertificate(true), nombre = x => x ? [x.O, x.CN].filter(Boolean).join(" · ") : null;
+      const cadena = []; let x = c; const vistos = new Set();
+      while (x && x.fingerprint && !vistos.has(x.fingerprint)) { vistos.add(x.fingerprint); cadena.push(nombre(x.subject)); x = x.issuerCertificate; }
+      resolve({ sujeto: nombre(c.subject), emisor: nombre(c.issuer), cadena, vence: c.valid_to, aceptado: s.authorized, motivo: s.authorized ? null : s.authorizationError, via: socket ? "proxy" : "directo" });
+      s.end();
+    });
+    s.on("error", reject); s.on("timeout", () => s.destroy(new Error("sin respuesta a tiempo")));
+  });
+}
 
 function tunel(destino, timeoutMs = 20_000) {
   return new Promise((resolve, reject) => {
@@ -151,13 +183,16 @@ async function ejecutar(nombre, args = {}) {
     case "guardar_ficha_iva": { const { compania, ...datos } = args; return oficina(`/api/hacienda/fichas/${Number(compania)}`, datos); }
     case "diagnostico_conexion": {
       const u = new URL(URL_BASE);
-      const out = { version: VERSION, node: process.version, url: URL_BASE, configuracion: FUENTE, token: TOKEN ? `${TOKEN.length} caracteres` : "ninguno", proxy: describirProxy(), noProxy: SIN_PROXY, usaProxy: Boolean(usaProxy(u.hostname)), ca: { NODE_EXTRA_CA_CERTS: process.env.NODE_EXTRA_CA_CERTS || null, SSL_CERT_FILE: process.env.SSL_CERT_FILE || null, NODE_OPTIONS: process.env.NODE_OPTIONS || null } };
+      const out = { version: VERSION, node: process.version, url: URL_BASE, configuracion: FUENTE, token: TOKEN ? `${TOKEN.length} caracteres` : "ninguno", proxy: describirProxy(), noProxy: SIN_PROXY, usaProxy: Boolean(usaProxy(u.hostname)), ca: { ...CA, NODE_EXTRA_CA_CERTS: process.env.NODE_EXTRA_CA_CERTS || null, SSL_CERT_FILE: process.env.SSL_CERT_FILE || null, NODE_OPTIONS: process.env.NODE_OPTIONS || null } };
+      // Qué certificado recibe el plugin (sin validarlo): si el emisor no es el de la Oficina (Let's Encrypt,
+      // Google Trust Services…) sino un antivirus o un filtro de red, se ve aquí de inmediato.
+      if (u.protocol === "https:") out.certificado = await certificadoDe(u).catch(e => ({ error: detalleError(e) }));
       try { out.dns = (await lookup(u.hostname)).address; } catch (e) { out.dns = `falla: ${detalleError(e)}${PROXY ? " (normal dentro del entorno de Claude: el DNS lo hace el proxy)" : ""}`; }
       const probar = async (nombre, f) => { const t0 = Date.now(); try { const r = await f(); out[nombre] = { ok: true, status: r.status, ms: Date.now() - t0, respuesta: r.status === 401 ? "401: el servidor existe y pide token (bien)" : r.status === 200 ? "200" : `HTTP ${r.status}` }; } catch (e) { out[nombre] = { ok: false, ms: Date.now() - t0, error: e.message }; } };
-      await probar("directo", async () => { const ctrl = new AbortController(), t = setTimeout(() => ctrl.abort(), 10_000); try { const r = await fetch(URL_BASE + "/api/estado", { signal: ctrl.signal }); return { status: r.status }; } finally { clearTimeout(t); } });
-      if (PROXY) await probar("porProxy", async () => { const socket = await tunel(u, 10_000); return new Promise((ok, no) => { const req = httpsRequest({ host: u.hostname, port: 443, method: "GET", path: u.pathname.replace(/\/+$/, "") + "/api/estado", headers: { Host: u.host }, createConnection: () => tlsConnect({ socket, servername: u.hostname }), timeout: 10_000 }, res => { res.resume(); ok({ status: res.statusCode }); }); req.on("error", no); req.on("timeout", () => req.destroy(new Error("sin respuesta a tiempo"))); req.end(); }); });
+      await probar("directo", async () => { const ctrl = new AbortController(), t = setTimeout(() => ctrl.abort(), 10_000); try { const r = await fetch(URL_BASE + "/api/estado", { signal: ctrl.signal }); return { status: r.status }; } catch (e) { throw new Error(detalleError(e)); } finally { clearTimeout(t); } });
+      if (PROXY && usaProxy(u.hostname)) await probar("porProxy", async () => { const socket = await tunel(u, 10_000); return new Promise((ok, no) => { const req = httpsRequest({ host: u.hostname, port: 443, method: "GET", path: u.pathname.replace(/\/+$/, "") + "/api/estado", headers: { Host: u.host }, createConnection: () => tlsConnect({ socket, servername: u.hostname }), timeout: 10_000 }, res => { res.resume(); ok({ status: res.statusCode }); }); req.on("error", no); req.on("timeout", () => req.destroy(new Error("sin respuesta a tiempo"))); req.end(); }); });
       await probar("conToken", async () => { const r = await pedir(URL_BASE + "/api/estado", { headers: { Authorization: `Bearer ${TOKEN}`, "X-Plugin": `oficina-hacienda/${VERSION}` } }); return { status: r.status }; });
-      out.lectura = !out.conToken.ok ? "No se llega a la Oficina: vea el error de «directo» y «porProxy». Si porProxy dice 403, el dominio de la Oficina no está permitido en la red de Claude." : out.conToken.status === 401 || out.conToken.status === 403 ? "Se llega a la Oficina pero el token no vale: revise el SERVICIO_TOKEN en el archivo de configuración." : "Todo bien: la Oficina responde con el token.";
+      out.lectura = !out.conToken.ok ? (/CERT|certificate|SIGNATURE/i.test(out.conToken.error || "") ? `No se llega a la Oficina: Node no confía en el certificado que recibe (emisor: ${out.certificado?.emisor || "desconocido"}). Si no es el de la Oficina, un antivirus o filtro de red lo interpone: ${CA.modo}.` : "No se llega a la Oficina: vea el error de «directo» y «porProxy». Si porProxy dice 403, el dominio de la Oficina no está permitido en la red de Claude.") : out.conToken.status === 401 || out.conToken.status === 403 ? "Se llega a la Oficina pero el token no vale: revise el SERVICIO_TOKEN en el archivo de configuración." : "Todo bien: la Oficina responde con el token.";
       return out;
     }
     case "estado_oficina": {

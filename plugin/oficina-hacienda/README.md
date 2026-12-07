@@ -57,6 +57,17 @@ organización tiene lista de dominios permitidos, el dominio de la Oficina (p. e
 estar en claude.ai → Admin settings → Capabilities; si no, el proxy responde 403 al CONNECT. La herramienta
 `diagnostico_conexion` muestra DNS, proxy, certificado y la respuesta de la Oficina, sin el token.
 
+## Certificados: antivirus o filtro de red en la PC
+
+Cuando el plugin va directo (sin proxy) y falla con `UNABLE_TO_VERIFY_LEAF_SIGNATURE`, algo en la PC
+(antivirus, filtro de red de la empresa) interpone su propio certificado en las conexiones de la app de Claude.
+Node solo confía en su lista propia, y la app no le pasa al plugin `NODE_OPTIONS` ni `NODE_EXTRA_CA_CERTS`, así
+que no se arregla con variables de Windows. Desde v0.5.3 el servidor carga además los certificados del sistema
+(Windows/macOS) al arrancar, con Node 22.19 o 24.5 en adelante; con un Node más viejo lo dice en
+`diagnostico_conexion` → `ca.modo`. El diagnóstico muestra también `certificado`: emisor, sujeto, cadena y si Node
+lo acepta; si el emisor no es el de la Oficina (Let's Encrypt, Google Trust Services, Cloudflare) sino el del
+antivirus, ya se sabe quién lo interpone.
+
 ## Tiempos
 
 `preguntar_director` espera hasta 10 minutos: cuando el Director corre un agente sobre las 91 compañías tarda
