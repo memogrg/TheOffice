@@ -40,10 +40,11 @@ escribe en Odoo o manda por correo pasa antes por una persona:
 | **Usuarios** (contable) | Alta de receptores y contables, y **enlace de acceso** de un solo uso (3 días): se envía por correo si hay SMTP y siempre queda para copiarlo. Desactivar cierra sus sesiones. |
 | **Corridas** y **Auditoría** | Qué corrió, cuánto tardó, qué encontró; y quién aprobó, rechazó, aplicó o envió qué, y cuándo. |
 
-API en `/api/*` (JSON). Si `SERVICIO_TOKEN` está en `.env`, **todo** (lectura incluida) exige el token o una sesión
-personal: las personas entran con correo y contraseña; la API y el plugin mandan `Authorization: Bearer <token>`
-(`POST /api/entrar {token}` deja ese token en una cookie firmada para clientes sin cabeceras). La cabecera
-`X-Quien` identifica a quien decide por token y queda en la auditoría.
+API en `/api/*` (JSON). Con `SERVICIO_TOKEN` en `.env` o con usuarios con contraseña, **todo** (lectura incluida)
+exige entrar: las personas con correo y contraseña; el plugin y la API con `Authorization: Bearer <token personal>`
+(`ofi_…`, que cada contable crea en Hacienda → «Token para el plugin», se muestra una vez y se revoca uno a uno; lo
+que haga queda a su nombre, y no escribe en Odoo). El `SERVICIO_TOKEN` queda para el primer alta y para clientes
+de máquina (`POST /api/entrar {token}` lo deja en una cookie firmada); con él, `X-Quien` nombra a quien decide.
 
 **Usuarios y contraseñas.** Cada persona entra con su **correo y contraseña**. Un contable la crea en la pestaña
 Usuarios: la Oficina genera una contraseña temporal (se muestra una sola vez), la persona la cambia al entrar, y
@@ -182,7 +183,7 @@ agentes con las palabras del roster, pregunta si hay empate, pide la compañía 
 
 ## Seguridad
 
-Por omisión el servicio solo escucha en esta PC; lo remoto (túnel, proxy, otra máquina) necesita `SERVICIO_TOKEN`, y escribir en Odoo desde afuera necesita además la sesión personal de un usuario contable. Hay límite de intentos, protección CSRF y cabeceras de seguridad. Detalle y pasos a mano (usuario de servicio en Odoo, rotar claves, repositorio privado): `docs/seguridad.md`.
+Por omisión el servicio solo escucha en esta PC; lo remoto (túnel, proxy, otra máquina) necesita `SERVICIO_TOKEN` o usuarios con contraseña (una vez creados, el token del servicio se puede quitar), y escribir en Odoo desde afuera necesita además la sesión personal de un usuario contable. Hay límite de intentos, protección CSRF y cabeceras de seguridad. Detalle y pasos a mano (usuario de servicio en Odoo, rotar claves, repositorio privado): `docs/seguridad.md`.
 
 ## Configuración — `.env`
 

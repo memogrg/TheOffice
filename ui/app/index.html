@@ -1181,13 +1181,35 @@ function panelPlugin(){
     '<div class="aviso">El plugin corre en la computadora de quien declara (Cowork + Claude in Chrome) y habla con esta Oficina: lleva las declaraciones al portal y, en solo lectura, responde cómo va cada cliente (estado, hallazgos, cierre de mes, reglas de la firma, Director). Pasos, una sola vez:<br>'+
     '1. <b>Claude in Chrome</b>: en Chrome instale la extensión desde <span class="mono">claude.ai/chrome</span> y entre con su cuenta de Claude. Al abrir TRIBU-CR por primera vez, la extensión pide permiso para ese sitio: <b>Permitir</b>.<br>'+
     '2. <b>Node.js</b> 20 o más nuevo instalado en esa computadora (<span class="mono">nodejs.org</span>).<br>'+
-    '3. <b>Dónde está la Oficina</b>: un archivo <span class="mono">oficina-hacienda.json</span> en su carpeta personal (Windows: <span class="mono">C:\\Users\\su-usuario\\</span>; Mac: su carpeta de inicio) con <span class="mono">{ "url": "'+esc(location.origin+(PREFIJO||""))+'", "token": "el token del servicio", "quien": "plugin (su nombre)" }</span>. (También valen las variables de entorno <span class="mono">OFICINA_URL</span>, <span class="mono">OFICINA_TOKEN</span> y <span class="mono">OFICINA_QUIEN</span> si la app se las pasa al plugin.)<br>'+
+    '3. <b>Su token</b>: en el recuadro de abajo cree un token personal (se muestra una sola vez). <b>Dónde está la Oficina</b>: un archivo <span class="mono">oficina-hacienda.json</span> en su carpeta personal (Windows: <span class="mono">C:\\Users\\su-usuario\\</span>; Mac: su carpeta de inicio) con <span class="mono">{ "url": "'+esc(location.origin+(PREFIJO||""))+'", "token": "su token personal (ofi_…)", "quien": "plugin (su nombre)" }</span>. (También valen las variables de entorno <span class="mono">OFICINA_URL</span>, <span class="mono">OFICINA_TOKEN</span> y <span class="mono">OFICINA_QUIEN</span> si la app se las pasa al plugin.)<br>'+
     '4. <b>Cowork</b>: descargue el plugin con el botón de arriba y en la app de Claude vaya a Customize → Plugins → Add → <b>Upload plugin</b>, elija <span class="mono">oficina-hacienda.plugin</span> y actívelo. Reinicie la app de Claude.<br>'+
     '5. <b>Red</b>: la app de Claude saca el plugin a internet por su propio proxy, que filtra por dominio. Si la organización tiene lista de dominios permitidos, hay que agregar el de esta Oficina (<span class="mono">'+esc(location.hostname)+'</span>) en claude.ai → Admin settings → Capabilities. Si falla, en Cowork escriba «corré diagnostico_conexion»: dice si es DNS, proxy (403 = dominio no permitido), certificado o token.<br>'+
     '6. <b>Comprobar</b>: en Cowork escriba «revisá el estado de la Oficina». Si responde con el inquilino y el periodo, el chip de arriba se pone <span class="est ok">verde</span> en menos de un minuto (recargue esta pestaña). En la lista de plugins de Cowork, el servidor <span class="mono">oficina</span> también aparece conectado.<br>'+
-    'Cada mes: «llevá al portal las declaraciones pendientes de IASIMA». El plugin carga el borrador, relee las casillas y lo reporta aquí; usted aprueba, usted presenta.</div></section>';
+    'Cada mes: «llevá al portal las declaraciones pendientes de IASIMA». El plugin carga el borrador, relee las casillas y lo reporta aquí; usted aprueba, usted presenta.</div>'+panelTokens()+'</section>';
 }
-function cargarHacienda(){ var per=$("#hzPeriodo"), imp=$("#hzImp"); api("/api/hacienda?periodo="+encodeURIComponent(per&&per.value||"")+"&impuesto="+(imp?imp.value:"")).then(pintarHacienda).catch(function(e){ msg(e.message,true); }); cargarFichas(); }
+// Tokens personales para el plugin: los crea y revoca cada contable con su sesión; lo que el plugin haga queda a su nombre.
+function panelTokens(){
+  var u=S.estado&&S.estado.usuario;
+  if(!u||u.porToken) return '<div class="aviso" style="margin-top:10px"><b>Token para el plugin.</b> Entre con su correo y contraseña para crear el suyo: el token del servicio ya no se usa para personas.</div>';
+  if(u.rol!=="contable") return '';
+  var filas=(S.tokens||[]).map(function(t){ return '<tr><td>'+esc(t.nombre)+'</td><td>'+fecha(t.creado_en)+'</td><td>'+(t.ultimo_uso?fecha(t.ultimo_uso):'nunca')+'</td><td>'+(t.revocado_en?'<span class="est neutro">revocado</span>':'<button class="b gh" data-revocar="'+t.id+'">Revocar</button>')+'</td></tr>'; }).join('');
+  return '<div id="tokens" style="margin-top:12px"><h3>Token para el plugin</h3><div class="sub">Cada persona usa el suyo; se muestra una sola vez al crearlo y se puede revocar cuando quiera. Con él el plugin solo lee y registra: nunca escribe en Odoo.</div>'+
+    '<form id="nuevoToken" class="fila" style="margin:8px 0"><input class="f" id="tkNombre" placeholder="nombre (p. ej. plugin en mi PC)" style="flex:1"><button class="b" type="submit">Crear token</button></form><div id="tkNuevo"></div>'+
+    (filas?'<table><thead><tr><th>Nombre</th><th>Creado</th><th>Último uso</th><th></th></tr></thead><tbody>'+filas+'</tbody></table>':'<div class="sub">Todavía no tiene tokens.</div>')+'</div>';
+}
+function cargarTokens(){ var u=S.estado&&S.estado.usuario; if(!u||u.porToken||u.rol!=="contable") return; api("/api/acceso/tokens").then(function(l){ S.tokens=l; var el=$("#tokens"); if(el) el.outerHTML=panelTokens(); }).catch(function(){}); }
+document.addEventListener("submit", function(ev){
+  if(ev.target.id!=="nuevoToken") return; ev.preventDefault();
+  api("/api/acceso/tokens",{nombre:$("#tkNombre").value.trim()}).then(function(j){
+    cargarTokens(); setTimeout(function(){ var el=$("#tkNuevo"); if(el) el.innerHTML='<div class="aviso">Su token (cópielo ahora; no se vuelve a mostrar):<br><span class="mono" style="user-select:all">'+esc(j.token)+'</span></div>'; },300);
+  }).catch(function(e){ msg(e.message,true); });
+});
+document.addEventListener("click", function(ev){
+  var b=ev.target.closest&&ev.target.closest("[data-revocar]"); if(!b) return;
+  if(!confirm("¿Revocar este token? El plugin que lo use dejará de entrar.")) return;
+  api("/api/acceso/tokens/"+b.getAttribute("data-revocar")+"/revocar",{}).then(cargarTokens).catch(function(e){ msg(e.message,true); });
+});
+function cargarHacienda(){ cargarTokens(); var per=$("#hzPeriodo"), imp=$("#hzImp"); api("/api/hacienda?periodo="+encodeURIComponent(per&&per.value||"")+"&impuesto="+(imp?imp.value:"")).then(pintarHacienda).catch(function(e){ msg(e.message,true); }); cargarFichas(); }
 function pintarHacienda(j){
   var el=$("#hzTabla"); if(!el) return; S.hacienda=j;
   var per=$("#hzPeriodo"); if(per && per.options.length!==j.periodos.length){ per.innerHTML=j.periodos.map(function(p){ return '<option value="'+esc(p)+'"'+(p===j.periodo?' selected':'')+'>'+esc(p)+'</option>'; }).join("") || '<option value="">sin periodos</option>'; }

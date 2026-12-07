@@ -504,6 +504,19 @@ export function crearApi(opciones) {
     if (soloConSesion(ctx)) return error(403, "Para reiniciar contraseñas entre con su propio usuario y contraseña, no con el token.");
     return { id: u.id, correo: u.correo, claveTemporal: ctx.db.claveTemporal(u.id, quien) };
   });
+  // Tokens personales para el plugin y la API: los crea y revoca cada persona con su sesión (no con el token
+  // del servicio ni con otro token personal: un token no fabrica tokens).
+  const soloSesion = ctx => ctx.usuario && ctx.sesionHash ? null : error(400, "Entre con su correo y contraseña para administrar sus tokens.");
+  ruta("GET", "/api/acceso/tokens", (q, p, c, quien, ctx) => soloSesion(ctx) || ctx.db.tokensApi(ctx.usuario.id));
+  ruta("POST", "/api/acceso/tokens", (q, p, cuerpo, quien, ctx) => {
+    if (soloSesion(ctx)) return soloSesion(ctx);
+    if (ctx.usuario.rol !== "contable") return error(403, "Solo los contables usan el plugin.");
+    try { return ctx.db.crearTokenApi(ctx.usuario.id, cuerpo.nombre, quien); } catch (e) { return error(400, e.message); }
+  });
+  ruta("POST", "/api/acceso/tokens/:id/revocar", (q, p, cuerpo, quien, ctx) => {
+    if (soloSesion(ctx)) return soloSesion(ctx);
+    try { ctx.db.revocarTokenApi(Number(p.id), ctx.usuario.id, quien); return { ok: true }; } catch (e) { return error(404, e.message); }
+  });
   // La propia: con sesión personal (token no: no hay «propia»). Cierra las otras sesiones de la persona.
   ruta("POST", "/api/acceso/cambiar-clave", (q, p, cuerpo, quien, ctx) => {
     if (!ctx.usuario) return error(400, "Entre con su correo y contraseña para cambiarla.");
@@ -621,14 +634,20 @@ export function crearApi(opciones) {
       const pathname = r0.ruta;
       const token = ctx.cfg.SERVICIO_TOKEN || "";
       const nombreCookie = `oficina_${ctx.inquilino.id}`;
-      // Sin token, nada se sirve hacia afuera (túnel, proxy u otra máquina): solo esta PC.
-      if (remota && !token) {
-        log(`Acceso remoto rechazado (${ip}) a ${url.pathname}: falta SERVICIO_TOKEN`);
-        return responder(res, 403, { error: "Esta oficina no acepta conexiones remotas: configure SERVICIO_TOKEN en el servicio." });
+      // Hacia afuera (túnel, proxy u otra máquina) solo se sirve si hay con qué entrar: usuarios con contraseña
+      // (y sus tokens personales) o el SERVICIO_TOKEN. Sin ninguno, la Oficina es solo de esta PC.
+      const conUsuarios = ctx.db.hayContableConClave();
+      if (remota && !token && !conUsuarios) {
+        log(`Acceso remoto rechazado (${ip}) a ${url.pathname}: sin SERVICIO_TOKEN ni usuarios con contraseña`);
+        return responder(res, 403, { error: "Esta oficina no acepta conexiones remotas todavía: configure SERVICIO_TOKEN en el servicio para crear el primer usuario." });
       }
       if (req.method === "POST" && !esJSON(req)) return responder(res, 415, { error: "Las peticiones tienen que ser JSON." });
+      const bearer = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "");
       const porBearer = Boolean(token) && igual(String(req.headers.authorization || ""), `Bearer ${token}`);
-      if (req.method === "POST" && !porBearer && origenAjeno(req)) {
+      // Token personal (ofi_…): la petición es de esa persona, con su nombre y su rol.
+      const porTokenPersonal = !porBearer && bearer.startsWith("ofi_") ? ctx.db.usuarioDeTokenApi(bearer) : null;
+      if (!porBearer && bearer && !porTokenPersonal) { intentos.fallo(ip); log(`Token no válido desde ${ip} a ${pathname}`); return responder(res, 401, { error: "El token no es válido o fue revocado. Cree uno nuevo en la Oficina (su nombre → Token para el plugin)." }); }
+      if (req.method === "POST" && !porBearer && !porTokenPersonal && origenAjeno(req)) {
         log(`POST con origen ajeno rechazado (${ip}): ${req.headers.origin} → ${url.pathname}`);
         return responder(res, 403, { error: "Origen no permitido." });
       }
@@ -706,10 +725,11 @@ export function crearApi(opciones) {
       // El plugin se identifica en cada llamada (X-Plugin: oficina-hacienda/0.2.0): la pestaña Hacienda lo muestra en verde.
       if (req.headers["x-plugin"]) ctx0.pluginVisto = { cuando: new Date().toISOString(), version: String(req.headers["x-plugin"]).slice(0, 60), quien: String(req.headers["x-quien"] || "").slice(0, 120) };
       const sesionHash = hash(cookie(req, nombreSesion));
-      const usuario = ctx.db.usuarioDeSesion(sesionHash);
-      ctx.usuario = usuario; ctx.sesionHash = usuario ? sesionHash : null;
-      // Sin SERVICIO_TOKEN configurado y sin sesión, todo es contable (modo local de siempre).
-      const autorizado = !token || porToken || Boolean(usuario);
+      const usuario = porTokenPersonal || ctx.db.usuarioDeSesion(sesionHash);
+      ctx.usuario = usuario; ctx.sesionHash = usuario && !porTokenPersonal ? sesionHash : null;
+      if (porTokenPersonal && ctx0.pluginVisto && req.headers["x-plugin"]) ctx0.pluginVisto.quien = usuario.nombre ? `${usuario.nombre} <${usuario.correo}>` : usuario.correo;
+      // Sin SERVICIO_TOKEN ni usuarios con contraseña, todo es contable (modo local de siempre).
+      const autorizado = (!token && !conUsuarios) || porToken || Boolean(usuario);
       if (!autorizado) {
         if (pathname.startsWith("/api/")) {
           const r = rutas.find(x => x.metodo === req.method && x.re.test(pathname));
@@ -736,9 +756,10 @@ export function crearApi(opciones) {
         if (!r) return responder(res, 404, { error: "No existe esa ruta." });
         const rol = usuario ? usuario.rol : "contable";
         if (!r.roles.includes(rol) && !r.roles.includes("publico")) return responder(res, 403, { error: "Su acceso no permite esta acción." });
-        // Escribir en Odoo o mandar correos desde afuera: con sesión personal, no con el token compartido.
-        if (remota && !usuario && RUTAS_CON_SESION.some(re => re.test(pathname)) && String(ctx.cfg.ESCRITURA_SIN_SESION || "").toLowerCase() !== "si") {
-          ctx.db.auditar(`token (${ip})`, "rechazado", "ruta", null, { ruta: pathname, motivo: "escritura remota sin sesión" });
+        // Escribir en Odoo o mandar correos desde afuera: con sesión personal en el navegador, no con el token
+        // compartido ni con un token personal (el plugin y la API solo leen y registran).
+        if (remota && (!usuario || porTokenPersonal) && RUTAS_CON_SESION.some(re => re.test(pathname)) && String(ctx.cfg.ESCRITURA_SIN_SESION || "").toLowerCase() !== "si") {
+          ctx.db.auditar(usuario ? `${usuario.correo} (token personal, ${ip})` : `token (${ip})`, "rechazado", "ruta", null, { ruta: pathname, motivo: "escritura remota sin sesión" });
           return responder(res, 403, { error: "Desde fuera de la PC del servicio, ejecutar en Odoo o enviar correos requiere entrar con su enlace personal (pestaña Usuarios): así la auditoría lleva su nombre verificado." });
         }
         let cuerpo = {};

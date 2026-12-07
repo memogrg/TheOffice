@@ -128,3 +128,49 @@ test("Primera vez: con el token se crea el primer contable con su contraseña y 
     assert.equal(conClave.status, 200);
   } finally { srv.close(); }
 });
+
+test("Token personal: cada contable crea el suyo con su sesión, el plugin entra con él a su nombre, no escribe en Odoo, se revoca; sin SERVICIO_TOKEN lo remoto funciona con usuarios", async () => {
+  const { db, srv, url } = await levantar({ SERVICIO_TOKEN: TOKEN, PERMITIR_ESCRITURA_ASIENTOS: "si" });
+  try {
+    const ana = db.crearUsuario({ correo: "ana@firma.cr", nombre: "Ana", rol: "contable", quien: "prueba" }); db.ponerClave(ana.id, "una-clave-larga");
+    const entrar = await fetch(url + "/api/acceso/clave", { method: "POST", headers: { ...REMOTO, ...json }, body: JSON.stringify({ correo: "ana@firma.cr", clave: "una-clave-larga" }) });
+    const sesion = String(entrar.headers.get("set-cookie")).split(";")[0];
+    // con el token del servicio no se crean tokens personales
+    const conServicio = await fetch(url + "/api/acceso/tokens", { method: "POST", headers: { ...REMOTO, ...json, Authorization: `Bearer ${TOKEN}` }, body: JSON.stringify({ nombre: "x" }) });
+    assert.equal(conServicio.status, 400);
+    const creado = await fetch(url + "/api/acceso/tokens", { method: "POST", headers: { ...REMOTO, ...json, Cookie: sesion }, body: JSON.stringify({ nombre: "plugin en mi PC" }) });
+    assert.equal(creado.status, 200);
+    const { token, id } = await creado.json();
+    assert.match(token, /^ofi_[A-Za-z0-9_-]{30,}$/);
+    // el plugin entra con él: es Ana, no «anónimo», y queda visto a su nombre
+    const est = await fetch(url + "/api/estado", { headers: { ...REMOTO, Authorization: `Bearer ${token}`, "X-Plugin": "oficina-hacienda/9.9.9", "X-Quien": "otro nombre" } });
+    assert.equal(est.status, 200);
+    const e = await est.json(); assert.equal(e.usuario.correo, "ana@firma.cr");
+    const e2 = await (await fetch(url + "/api/estado", { headers: { ...REMOTO, Authorization: `Bearer ${token}`, "X-Plugin": "oficina-hacienda/9.9.9", "X-Quien": "otro nombre" } })).json();
+    assert.match(e2.plugin.visto.quien, /Ana <ana@firma.cr>/, "el plugin queda visto con el nombre verificado, no con X-Quien");
+    // con token personal no se crean más tokens ni se escribe en Odoo desde afuera
+    assert.equal((await fetch(url + "/api/acceso/tokens", { method: "POST", headers: { ...REMOTO, ...json, Authorization: `Bearer ${token}` }, body: "{}" })).status, 400);
+    const escribir = await fetch(url + "/api/asientos/1/aplicar", { method: "POST", headers: { ...REMOTO, ...json, Authorization: `Bearer ${token}` }, body: "{}" });
+    assert.equal(escribir.status, 403); assert.match((await escribir.json()).error, /enlace personal|sesión|navegador/i);
+    // token inventado: 401 y cuenta como intento fallido
+    assert.equal((await fetch(url + "/api/estado", { headers: { ...REMOTO, Authorization: "Bearer ofi_inventado" } })).status, 401);
+    // la lista y la revocación
+    const lista = await (await fetch(url + "/api/acceso/tokens", { headers: { ...REMOTO, Cookie: sesion } })).json();
+    assert.equal(lista.length, 1); assert.equal(lista[0].nombre, "plugin en mi PC"); assert.ok(lista[0].ultimo_uso);
+    assert.equal((await fetch(url + `/api/acceso/tokens/${id}/revocar`, { method: "POST", headers: { ...REMOTO, ...json, Cookie: sesion }, body: "{}" })).status, 200);
+    assert.equal((await fetch(url + "/api/estado", { headers: { ...REMOTO, Authorization: `Bearer ${token}` } })).status, 401, "revocado no entra");
+  } finally { srv.close(); }
+  // Sin SERVICIO_TOKEN pero con usuarios: lo remoto pide entrar (401), no se rechaza (403); con contraseña entra
+  const dos = await levantar({});
+  try {
+    const u = dos.db.crearUsuario({ correo: "ana@firma.cr", nombre: "Ana", rol: "contable", quien: "prueba" }); dos.db.ponerClave(u.id, "una-clave-larga");
+    const r = await fetch(dos.url + "/api/estado", { headers: REMOTO });
+    assert.equal(r.status, 401); assert.equal((await r.json()).entrar, true);
+    const entrar = await fetch(dos.url + "/api/acceso/clave", { method: "POST", headers: { ...REMOTO, ...json }, body: JSON.stringify({ correo: "ana@firma.cr", clave: "una-clave-larga" }) });
+    assert.equal(entrar.status, 200);
+    const sesion = String(entrar.headers.get("set-cookie")).split(";")[0];
+    assert.equal((await fetch(dos.url + "/api/estado", { headers: { ...REMOTO, Cookie: sesion } })).status, 200);
+    // en esta PC, sin token y con usuarios, también hay que entrar
+    assert.equal((await fetch(dos.url + "/api/estado")).status, 401);
+  } finally { dos.srv.close(); }
+});

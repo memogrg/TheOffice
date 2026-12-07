@@ -26,7 +26,7 @@ sitio de Hacienda.
 | Variable | Valor |
 | --- | --- |
 | `OFICINA_URL` | Dirección de la Oficina: `http://127.0.0.1:4180` en la misma PC, o la del túnel (con `/t/<inquilino>` si hay varios) |
-| `OFICINA_TOKEN` | El `SERVICIO_TOKEN` de la Oficina (vacío si corre local sin token) |
+| `OFICINA_TOKEN` | Su token personal (`ofi_…`): se crea en la Oficina → Hacienda → «Token para el plugin» y se muestra una vez. Lo que el plugin haga queda a su nombre; se revoca desde ahí mismo. (Vacío si corre local sin usuarios) |
 | `OFICINA_QUIEN` | Nombre que queda en la auditoría, p. ej. `plugin (Victor)` |
 
 ## Flujo
@@ -81,7 +81,7 @@ de cada agente resumida (alertas sin detalle, desde v0.5.2); el detalle está en
    abrir TRIBU-CR por primera vez con el plugin, la extensión pide permiso para ese sitio: Permitir.
 2. **Node.js** 20 o más nuevo en esa computadora (nodejs.org).
 3. **Dónde está la Oficina**: variables de entorno de la cuenta `OFICINA_URL` (la dirección de la Oficina, con
-   `/t/<inquilino>` si hay varios), `OFICINA_TOKEN` (el token del servicio) y `OFICINA_QUIEN` (su nombre, p. ej.
+   `/t/<inquilino>` si hay varios), `OFICINA_TOKEN` (su token personal, creado en la Oficina → Hacienda → «Token para el plugin») y `OFICINA_QUIEN` (su nombre, p. ej.
    «plugin (Victor)»); o, si la app de Claude no le pasa las variables al plugin, un archivo `oficina-hacienda.json`
    en su carpeta personal (`C:\Users\<usuario>\` o `~`): `{ "url": "…", "token": "…", "quien": "…" }`.
 4. **Descargar**: en la Oficina, pestaña Hacienda → «Descargar el plugin» (`oficina-hacienda.plugin`, siempre la

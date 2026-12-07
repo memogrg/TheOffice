@@ -6,7 +6,7 @@
 // navegador. Nunca aprueba, aplica, envía ni presenta nada.
 //
 //   OFICINA_URL    https://…up.railway.app/t/iasima  o  http://127.0.0.1:4180
-//   OFICINA_TOKEN  SERVICIO_TOKEN de la Oficina (o vacío si corre en la misma PC sin token)
+//   OFICINA_TOKEN  su token personal (ofi_…, creado en la Oficina → Hacienda → «Token para el plugin»); vacío si corre local sin usuarios
 //   OFICINA_QUIEN  nombre que queda en la auditoría (p. ej. «plugin (Victor)»)
 // Se leen de las variables de entorno de la cuenta y, si no están (o la app no las pasa), del archivo
 // oficina-hacienda.json en la carpeta personal: { "url": "…", "token": "…", "quien": "…" }.
@@ -20,7 +20,7 @@ import tls, { connect as tlsConnect } from "node:tls";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 
-const VERSION = "0.5.3";
+const VERSION = "0.6.0";
 const RUTA_CONFIG = join(homedir(), "oficina-hacienda.json");
 function leerConfig() {
   try { return existsSync(RUTA_CONFIG) ? JSON.parse(readFileSync(RUTA_CONFIG, "utf8")) : {}; } catch { return {}; }
@@ -118,7 +118,7 @@ async function oficina(ruta, cuerpo, { timeoutMs = ruta.startsWith("/api/directo
     throw new Error(`No se pudo llegar a la Oficina en ${URL_BASE} (${FUENTE.url}): ${e.message}. Use la herramienta diagnostico_conexion para ver DNS, proxy y certificado.`);
   }
   const j = r.json;
-  if (r.status === 401 || r.status === 403) throw new Error(`La Oficina en ${URL_BASE} no aceptó el token (${TOKEN ? `${TOKEN.length} caracteres, tomado de ${FUENTE.token}` : "no hay token configurado"}): ${j.error || `HTTP ${r.status}`}. Tiene que ser exactamente el SERVICIO_TOKEN del servicio, sin espacios ni comillas.`);
+  if (r.status === 401 || r.status === 403) throw new Error(`La Oficina en ${URL_BASE} no aceptó el token (${TOKEN ? `${TOKEN.length} caracteres, tomado de ${FUENTE.token}` : "no hay token configurado"}): ${j.error || `HTTP ${r.status}`}. Use su token personal (en la Oficina, pestaña Hacienda → «Token para el plugin», empieza por ofi_), copiado completo, sin espacios ni comillas.`);
   if (r.status < 200 || r.status >= 300) throw new Error(j.error || `HTTP ${r.status}`);
   return j;
 }

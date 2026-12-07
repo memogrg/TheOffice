@@ -1,6 +1,6 @@
 {
   "name": "oficina-hacienda",
-  "version": "0.5.3",
+  "version": "0.6.0",
   "description": "La Oficina contable (TheOffice) desde Claude: lleva al portal TRIBU-CR las declaraciones de IVA que la Oficina preparó (borrador, relectura y reporte; presentar sigue siendo un clic de una persona) y responde, en solo lectura, cómo va cada cliente: estado, hallazgos de los agentes, cierre de mes, reglas de la firma y el Director.",
   "author": {
     "name": "Oficina (TheOffice)"

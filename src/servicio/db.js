@@ -12,7 +12,7 @@
 //   correos     — lo que Victor redacta. Pasa por aprobación antes de enviarse.
 //   auditoria   — quién aprobó, rechazó, aplicó, envió, y cuándo.
 import { DatabaseSync } from "node:sqlite";
-import { scryptSync, randomBytes, timingSafeEqual } from "node:crypto";
+import { scryptSync, randomBytes, timingSafeEqual, createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
@@ -149,6 +149,16 @@ CREATE TABLE IF NOT EXISTS sesiones (
   creada_en TEXT NOT NULL,
   vence     TEXT NOT NULL,
   ultimo_uso TEXT
+);
+
+CREATE TABLE IF NOT EXISTS tokens_api (
+  id        INTEGER PRIMARY KEY AUTOINCREMENT,
+  usuario_id INTEGER NOT NULL REFERENCES usuarios(id),
+  hash      TEXT NOT NULL UNIQUE,     -- sha256 del token; el token solo lo ve la persona una vez
+  nombre    TEXT NOT NULL,            -- «plugin en mi PC», «Claude de la oficina»…
+  creado_en TEXT NOT NULL,
+  ultimo_uso TEXT,
+  revocado_en TEXT
 );
 
 CREATE TABLE IF NOT EXISTS auditoria (
@@ -1337,10 +1347,38 @@ export class BaseDeDatos {
   }
   cerrarSesion(idHash) { this.correr("DELETE FROM sesiones WHERE id=?", idHash); }
 
+  // --- tokens personales para el plugin y la API: cada persona crea el suyo en la app (se muestra una vez),
+  // la Oficina guarda solo el hash, y lo que haga con él queda auditado con su nombre. Se revocan uno a uno.
+  crearTokenApi(usuarioId, nombre, quien) {
+    const u = this.usuario(usuarioId);
+    if (!u || !u.activo) throw new Error("Usuario inexistente o inactivo.");
+    const n = String(nombre || "").trim().slice(0, 80) || "plugin";
+    const token = "ofi_" + randomBytes(30).toString("base64url");
+    const r = this.correr("INSERT INTO tokens_api (usuario_id, hash, nombre, creado_en) VALUES (?,?,?,?)", usuarioId, hashToken(token), n, this.#ahora());
+    this.auditar(quien, "crear-token", "usuario", usuarioId, { nombre: n, token: Number(r.lastInsertRowid) });
+    return { id: Number(r.lastInsertRowid), nombre: n, token };
+  }
+  usuarioDeTokenApi(token) {
+    if (!token || !String(token).startsWith("ofi_")) return null;
+    const t = this.uno("SELECT * FROM tokens_api WHERE hash=? AND revocado_en IS NULL", hashToken(token));
+    if (!t) return null;
+    const u = this.usuario(t.usuario_id);
+    if (!u || !u.activo) return null;
+    this.correr("UPDATE tokens_api SET ultimo_uso=? WHERE id=?", this.#ahora(), t.id);
+    return { ...u, tokenApi: { id: t.id, nombre: t.nombre } };
+  }
+  tokensApi(usuarioId) { return this.todos("SELECT id, nombre, creado_en, ultimo_uso, revocado_en FROM tokens_api WHERE usuario_id=? ORDER BY id DESC", usuarioId); }
+  revocarTokenApi(id, usuarioId, quien) {
+    const t = this.uno("SELECT * FROM tokens_api WHERE id=? AND usuario_id=?", id, usuarioId);
+    if (!t) throw new Error("No existe ese token.");
+    if (!t.revocado_en) { this.correr("UPDATE tokens_api SET revocado_en=? WHERE id=?", this.#ahora(), id); this.auditar(quien, "revocar-token", "usuario", usuarioId, { token: id, nombre: t.nombre }); }
+  }
+
   auditoria(limite = 100) { return this.todos("SELECT * FROM auditoria ORDER BY id DESC LIMIT ?", limite).map(desempacar); }
 }
 
 // scrypt con sal propia: "scrypt:<sal hex>:<hash hex>".
+function hashToken(t) { return createHash("sha256").update(String(t)).digest("hex"); }
 function hashClave(clave) {
   const sal = randomBytes(16);
   return `scrypt:${sal.toString("hex")}:${scryptSync(clave, sal, 64).toString("hex")}`;
