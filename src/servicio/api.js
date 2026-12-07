@@ -632,7 +632,7 @@ export function crearApi(opciones) {
         log(`POST con origen ajeno rechazado (${ip}): ${req.headers.origin} → ${url.pathname}`);
         return responder(res, 403, { error: "Origen no permitido." });
       }
-      const entradas = ["/api/entrar", "/api/acceso/entrar", "/api/acceso/clave"];
+      const entradas = ["/api/entrar", "/api/acceso/entrar", "/api/acceso/clave", "/api/acceso/primero"];
       if (req.method === "POST" && entradas.includes(pathname) && intentos.bloqueado(ip)) return responder(res, 429, { error: "Demasiados intentos. Espere 15 minutos." });
 
       // Entrar: valida el token y lo deja en una cookie (HttpOnly) para la app y la oficina 2D.
@@ -643,6 +643,26 @@ export function crearApi(opciones) {
         intentos.limpiar(ip);
         res.setHeader("Set-Cookie", `${nombreCookie}=${firmar(token)}; Path=${r0.prefijo || "/"}; HttpOnly; SameSite=Strict; Max-Age=2592000${req.headers["x-forwarded-proto"] === "https" ? "; Secure" : ""}`);
         return responder(res, 200, { ok: true, token: true });
+      }
+      // Primera vez (la Oficina no tiene ningún contable con contraseña): con el token del servicio se crea el
+      // primer contable, con su correo y su contraseña, y queda dentro con sesión personal. Después de eso el token
+      // ya no sirve para personas: los demás usuarios los crea ese contable en la pestaña Usuarios.
+      if (pathname === "/api/acceso/primero" && req.method === "POST") {
+        const cuerpo = await leerCuerpo(req);
+        if (ctx.db.hayContableConClave()) return responder(res, 409, { error: "Esta Oficina ya tiene contables con contraseña: pídale la suya a uno de ellos (pestaña Usuarios)." });
+        if (token && !igual(String(cuerpo.token || ""), token)) { intentos.fallo(ip); log(`Token incorrecto (primer alta) desde ${ip}`); return responder(res, 401, { error: "Token incorrecto." }); }
+        intentos.limpiar(ip);
+        const clave = String(cuerpo.clave || "");
+        if (clave.length < 10) return responder(res, 400, { error: "La contraseña debe tener al menos 10 caracteres." });
+        if (clave.length > 200) return responder(res, 400, { error: "Contraseña demasiado larga." });
+        let u;
+        try { u = ctx.db.crearUsuario({ correo: cuerpo.correo, nombre: String(cuerpo.nombre || "").trim() || null, rol: "contable", quien: "primer alta" }); ctx.db.ponerClave(u.id, cuerpo.clave, { temporal: false, quien: u.correo }); }
+        catch (e) { return responder(res, 400, { error: e.message }); }
+        const id = randomBytes(24).toString("base64url");
+        ctx.db.crearSesion(hash(id), u.id);
+        ctx.db.auditar(u.nombre ? `${u.nombre} <${u.correo}>` : u.correo, "entrar", "usuario", u.id, { con: "primer alta" });
+        res.setHeader("Set-Cookie", `sesion_${ctx.inquilino.id}=${id}; Path=${r0.prefijo || "/"}; HttpOnly; SameSite=Strict; Max-Age=2592000${req.headers["x-forwarded-proto"] === "https" ? "; Secure" : ""}`);
+        return responder(res, 200, { ok: true, usuario: { correo: u.correo, nombre: u.nombre, rol: u.rol } });
       }
       if (pathname === "/api/salir" && req.method === "POST") {
         // Sale de todo: la sesión personal (si la hay) y la cookie del token.

@@ -100,3 +100,31 @@ test("la oficina 2D solo se puede enmarcar desde la propia app", () => {
   assert.match(oficina["Content-Security-Policy"], /frame-ancestors 'self'/);
   assert.doesNotMatch(oficina["Content-Security-Policy"], /frame-ancestors 'none'/);
 });
+
+test("Primera vez: con el token se crea el primer contable con su contraseña y queda dentro; después el token ya no sirve para personas", async () => {
+  const { db, srv, url } = await levantar({ SERVICIO_TOKEN: TOKEN });
+  try {
+    // sin usuarios, la pantalla de entrada dice que no hay contables con clave
+    const sin = await fetch(url + "/api/auditoria", { headers: REMOTO });
+    assert.equal(sin.status, 401); assert.equal((await sin.json()).conClaves, false);
+    const malo = await fetch(url + "/api/acceso/primero", { method: "POST", headers: { ...REMOTO, ...json }, body: JSON.stringify({ token: "otro", correo: "ana@firma.cr", nombre: "Ana", clave: "una-clave-larga" }) });
+    assert.equal(malo.status, 401);
+    const corta = await fetch(url + "/api/acceso/primero", { method: "POST", headers: { ...REMOTO, ...json }, body: JSON.stringify({ token: TOKEN, correo: "ana@firma.cr", nombre: "Ana", clave: "corta" }) });
+    assert.equal(corta.status, 400); assert.match((await corta.json()).error, /10 caracteres/);
+    assert.equal(db.usuarios().length, 0, "nada se creó con token malo ni clave corta");
+    const ok = await fetch(url + "/api/acceso/primero", { method: "POST", headers: { ...REMOTO, ...json }, body: JSON.stringify({ token: TOKEN, correo: "ana@firma.cr", nombre: "Ana", clave: "una-clave-larga" }) });
+    assert.equal(ok.status, 200);
+    const j = await ok.json(); assert.equal(j.usuario.rol, "contable");
+    const cookie = String(ok.headers.get("set-cookie")).split(";")[0];
+    assert.match(cookie, /^sesion_/);
+    const est = await (await fetch(url + "/api/estado", { headers: { ...REMOTO, Cookie: cookie } })).json();
+    assert.equal(est.usuario.correo, "ana@firma.cr"); assert.equal(est.usuario.claveTemporal, false, "la contraseña es la suya, no temporal");
+    // ya hay contable con clave: el primer alta se cierra, y la pantalla de entrada lo sabe
+    const otra = await fetch(url + "/api/acceso/primero", { method: "POST", headers: { ...REMOTO, ...json }, body: JSON.stringify({ token: TOKEN, correo: "x@firma.cr", nombre: "X", clave: "una-clave-larga" }) });
+    assert.equal(otra.status, 409);
+    assert.equal((await (await fetch(url + "/api/auditoria", { headers: REMOTO })).json()).conClaves, true);
+    // y con contraseña entra
+    const conClave = await fetch(url + "/api/acceso/clave", { method: "POST", headers: { ...REMOTO, ...json }, body: JSON.stringify({ correo: "ana@firma.cr", clave: "una-clave-larga" }) });
+    assert.equal(conClave.status, 200);
+  } finally { srv.close(); }
+});

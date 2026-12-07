@@ -40,16 +40,19 @@ escribe en Odoo o manda por correo pasa antes por una persona:
 | **Usuarios** (contable) | Alta de receptores y contables, y **enlace de acceso** de un solo uso (3 días): se envía por correo si hay SMTP y siempre queda para copiarlo. Desactivar cierra sus sesiones. |
 | **Corridas** y **Auditoría** | Qué corrió, cuánto tardó, qué encontró; y quién aprobó, rechazó, aplicó o envió qué, y cuándo. |
 
-API en `/api/*` (JSON). Si `SERVICIO_TOKEN` está en `.env`, **todo** (lectura incluida) exige el token: la app lo pide
-una vez en una pantalla de entrada y lo guarda en una cookie firmada; la API acepta `Authorization: Bearer <token>`.
-La cabecera `X-Quien` identifica a quien decide y queda en la auditoría.
+API en `/api/*` (JSON). Si `SERVICIO_TOKEN` está en `.env`, **todo** (lectura incluida) exige el token o una sesión
+personal: las personas entran con correo y contraseña; la API y el plugin mandan `Authorization: Bearer <token>`
+(`POST /api/entrar {token}` deja ese token en una cookie firmada para clientes sin cabeceras). La cabecera
+`X-Quien` identifica a quien decide por token y queda en la auditoría.
 
 **Usuarios y contraseñas.** Cada persona entra con su **correo y contraseña**. Un contable la crea en la pestaña
 Usuarios: la Oficina genera una contraseña temporal (se muestra una sola vez), la persona la cambia al entrar, y
 «Nueva contraseña» la reinicia cerrando sus sesiones; el botón «Contraseña» de la cabecera cambia la propia. Las
 contraseñas se guardan con scrypt y sal; mínimo 10 caracteres. El enlace de un solo uso sigue existiendo como
-alternativa (correo si hay SMTP). El token del servicio queda para la API, el plugin y el primer alta: desde afuera,
-una vez que existe un contable con contraseña, crear contables o reiniciar contraseñas pide sesión personal.
+alternativa (correo si hay SMTP). **La pantalla de entrada no pide el token.** Solo la primera vez, cuando la
+Oficina no tiene ningún contable con contraseña, muestra «Primera vez»: con el token del servicio se crea el primer
+contable (correo, nombre y contraseña propia) y queda dentro; a partir de ahí el token es para la API y el plugin, y
+crear contables o reiniciar contraseñas pide la sesión personal de un contable.
 
 **Modo ensayo de correo.** Con `CORREO_PRUEBA=alguien@firma.cr`, todo lo que la Oficina enviaría (reclamos de
 Comunicación, recordatorios de Cartera, resumen de Hacienda, enlaces de acceso, reporte diario) va a ese buzón

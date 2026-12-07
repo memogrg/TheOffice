@@ -263,7 +263,8 @@ function api(ruta, cuerpo){
     if(r.status===401 && j.entrar){ var e=new Error(j.error||"Hace falta entrar."); e.entrar=true; e.inquilino=j.inquilino; e.smtp=j.smtp; throw e; }
     if(!r.ok) throw new Error(j.error||("HTTP "+r.status)); return j; }); });
 }
-// Pantalla de entrada: el token se valida una vez y queda en una cookie del navegador.
+// Pantalla de entrada: correo y contraseña (o enlace por correo). El token del servicio solo aparece la primera
+// vez, para crear el primer contable; después queda para la API y el plugin.
 function pedirEntrada(m, smtp, conClaves){
   marcar(m); $("#vivo").hidden=true; $("#app").classList.add("fuera"); $("#titulo").textContent=""; $("#subtitulo").textContent="";
   $("#vista").innerHTML='<section style="max-width:420px;margin:40px auto"><h2>Entrar</h2>'+
@@ -272,10 +273,12 @@ function pedirEntrada(m, smtp, conClaves){
     '<div class="fila"><button class="b" type="submit">Entrar</button></div><div class="sub" id="cMsg"></div></form>'+
     '<div class="sub" style="margin:14px 0 6px">¿Sin contraseña? Pídasela a su contador: la crea en la pestaña Usuarios y se cambia al entrar. '+(smtp?'Si tiene usuario, también puede pedir un enlace de acceso a su correo.':'')+'</div>'+
     (smtp?'<form id="pedir"><div class="fila"><input class="f" id="pCorreo" type="email" placeholder="su correo" style="flex:1"><button class="b gh" type="submit">Enviarme un enlace</button></div><div class="sub" id="pMsg"></div></form>':"")+
-    '<details style="margin-top:14px"'+(conClaves?'':' open')+'><summary class="sub" style="cursor:pointer">Entrar con el token del servicio'+(conClaves?'':' (primera vez: con él se crean los usuarios)')+'</summary>'+
-    '<form id="entrar" style="margin-top:8px"><div class="fila"><input class="f" id="eQuien" placeholder="su nombre (queda en la auditoría y en su chat)" required style="flex:1" value="'+esc($("#quien").value)+'"></div>'+
-    '<div class="fila"><input class="f" id="eToken" type="password" placeholder="token de acceso" style="flex:1"></div>'+
-    '<div class="fila"><button class="b gh" type="submit">Entrar con token</button></div><div class="sub" id="eMsg"></div></form></details></section>';
+    (conClaves?'':'<div class="sub" style="margin-top:18px"><b>Primera vez.</b> Esta Oficina todavía no tiene contables con contraseña: cree el primero con el token del servicio (está en las variables del servicio). Los demás usuarios se crean después en la pestaña Usuarios; el token no se vuelve a pedir.</div>'+
+      '<form id="primero" style="margin-top:8px"><div class="fila"><input class="f" id="fCorreo" type="email" placeholder="su correo" style="flex:1" autocomplete="username" required></div>'+
+      '<div class="fila"><input class="f" id="fNombre" placeholder="su nombre" style="flex:1" required></div>'+
+      '<div class="fila"><input class="f" id="fClave" type="password" placeholder="contraseña nueva (mínimo 10 caracteres)" style="flex:1" autocomplete="new-password" required minlength="10"></div>'+
+      '<div class="fila"><input class="f" id="fToken" type="password" placeholder="token del servicio" style="flex:1" required></div>'+
+      '<div class="fila"><button class="b gh" type="submit">Crear mi usuario y entrar</button></div><div class="sub" id="fMsg"></div></form>')+'</section>';
   var falla=function(id){ return function(e){ $(id).textContent=e.message; $(id).style.color="var(--critico)"; }; };
   $("#clave").addEventListener("submit", function(ev){ ev.preventDefault();
     fetch(PREFIJO+"/api/acceso/clave",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({correo:$("#cCorreo").value.trim(), clave:$("#cClave").value}),credentials:"same-origin"})
@@ -286,13 +289,11 @@ function pedirEntrada(m, smtp, conClaves){
   var pf=$("#pedir"); if(pf) pf.addEventListener("submit", function(ev){ ev.preventDefault();
     fetch(PREFIJO+"/api/acceso/pedir",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({correo:$("#pCorreo").value.trim(), base:location.origin}),credentials:"same-origin"})
       .then(function(r){ return r.json(); }).then(function(j){ $("#pMsg").textContent=j.mensaje||j.error||"Listo."; }); });
-  $("#entrar").addEventListener("submit", function(ev){ ev.preventDefault();
-    var t=$("#eToken").value.trim(), q=$("#eQuien").value.trim();
-    if(q){ $("#quien").value=q; try{ localStorage.setItem("iasima_quien", q); }catch(e){} }
-    fetch(PREFIJO+"/api/entrar",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({token:t}),credentials:"same-origin"})
-      .then(function(r){ return r.json().then(function(j){ if(!r.ok) throw new Error(j.error||"No se pudo entrar."); return j; }); })
+  var pr=$("#primero"); if(pr) pr.addEventListener("submit", function(ev){ ev.preventDefault();
+    fetch(PREFIJO+"/api/acceso/primero",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({correo:$("#fCorreo").value.trim(), nombre:$("#fNombre").value.trim(), clave:$("#fClave").value, token:$("#fToken").value.trim()}),credentials:"same-origin"})
+      .then(function(r){ return r.json().then(function(j){ if(!r.ok) throw new Error(j.error||"No se pudo crear el usuario."); return j; }); })
       .then(function(){ $("#token").value=""; try{ localStorage.removeItem("iasima_token"); }catch(e){} cargar(); })
-      .catch(falla("#eMsg"));
+      .catch(falla("#fMsg"));
   });
 }
 // Cambiar la contraseña: obligatorio si la que se usó era temporal; voluntario desde el botón «Contraseña».
