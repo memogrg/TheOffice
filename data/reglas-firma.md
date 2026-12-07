@@ -32,7 +32,7 @@ Cuando pregunten por los controles de cierre, esta es la lista de la firma, con 
 
 ## Cobros y diferencial cambiario (decisiones del contador, 26-nov)
 - La firma **no cobra por cuenta de sus clientes**: no se envían recordatorios de cobro a los deudores de los clientes (Cartera solo los redacta si `CARTERA_RECORDATORIOS=si`). La antigüedad de cartera se reporta al cliente.
-- Diferencial cambiario: a fin de mes se revalúan bancos en dólares y también cuentas por cobrar y por pagar en dólares, con el **tipo de venta del BCCR del último día del mes** (no el tipo de Odoo). Se fija por mes en `CAMBIARIO_TASAS` (p. ej. `2026-09=458.43;2026-10=…`); si el mes no está, se usa el de Odoo y se avisa.
+- Diferencial cambiario: a fin de mes se revalúan bancos en dólares y también cuentas por cobrar y por pagar en dólares, con el **tipo de venta del BCCR del último día del mes** (no el tipo de Odoo). La Oficina lo toma sola de Hacienda/BCCR (lo guarda día a día y usa el del último día del mes); `CAMBIARIO_TASAS` lo fija a mano por mes (p. ej. `2026-09=458.43`) y manda; sin ninguno, se usa el de Odoo y se avisa.
 
 ## Activos fijos
 - Vidas útiles estándar de la firma: muebles 10 años, equipo de cómputo 5, vehículos 10, inmuebles 50, equipo de estación de servicio 10. Las revaluaciones toman la vida del activo asociado.

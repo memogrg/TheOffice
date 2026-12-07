@@ -15,13 +15,14 @@
 import { sumarMeses } from "../lib/meses.js";
 import { idDe, nombreDe, r2, rangoMes, ultimaFechaPorCompania, mesAEvaluar, colones } from "../lib/contable.js";
 import { ultimoDia } from "./cierre.js";
+import { capturarTipoCambio, tasaVentaDe, tasasFijas, API_POR_DEFECTO } from "../lib/tipoCambio.js";
 
 export const meta = {
   id: "cambiario", nombre: "CAMBIARIO", puesto: "Revalúa los saldos en dólares",
   modelo: "account.move.line", escribe: false
 };
 
-export async function ejecutar({ odoo, cfg, log }) {
+export async function ejecutar({ odoo, cfg, log, raiz = process.cwd() }) {
   const t0 = Date.now();
   await odoo.conectar();
   const minimo = Number(cfg.CAMBIARIO_MINIMO || 100);
@@ -37,17 +38,21 @@ export async function ejecutar({ odoo, cfg, log }) {
   // colones por dólar = 1 / tasa. Se toma la última con fecha ≤ fin de mes (global o de la compañía).
   const tasas = await odoo.leerTodo("res.currency.rate", [["name", "<=", fecha]], ["currency_id", "company_id", "name", "rate"]);
   // Decisión del contador (26-nov): el tipo es el de VENTA del BCCR del último día del mes, no el de Odoo.
-  // Se fija por mes en CAMBIARIO_TASAS («2026-09=458.43;2026-10=…», colones por dólar). Si el mes no
-  // está, se usa el de Odoo y se avisa en cada asiento.
-  const fijas = Object.fromEntries(String(cfg.CAMBIARIO_TASAS || "").split(/[;,\n]/).map(x => x.trim()).filter(Boolean).map(x => { const [m, v] = x.split("="); return [m.trim(), Number(String(v || "").replace(",", "."))]; }).filter(([m, v]) => /^\d{4}-\d{2}$/.test(m) && v > 0));
-  const tasaFija = fijas[mes] || null;
+  // Orden: CAMBIARIO_TASAS («2026-09=458.43;…», a mano) → el que la Oficina guardó o lee de Hacienda/BCCR
+  // para el último día del mes (lib/tipoCambio.js) → el de Odoo, con aviso en cada asiento.
+  // Con Odoo simulado no se sale a internet salvo que la prueba diga a dónde (TIPO_CAMBIO_API).
+  const tc = { raiz, api: cfg.TIPO_CAMBIO_API || (cfg.ODOO_SIMULADO ? null : API_POR_DEFECTO), log };
+  await capturarTipoCambio(tc);                       // el de hoy, para tener el fin de mes cuando llegue
+  const fijas = tasasFijas(cfg.CAMBIARIO_TASAS);
+  const bccr = fijas[mes] ? { venta: fijas[mes], fecha, fuente: "BCCR venta (CAMBIARIO_TASAS)", aproximado: false } : await tasaVentaDe(fecha, tc);
+  const tasaFija = bccr ? bccr.venta : null;
   const tasaDe = (monedaId, ciaId) => {
-    if (tasaFija && nombreMoneda(monedaId) === "USD") return { rate: 1 / tasaFija, name: fecha, fuente: "BCCR venta (CAMBIARIO_TASAS)" };
+    if (tasaFija && nombreMoneda(monedaId) === "USD") return { rate: 1 / tasaFija, name: bccr.fecha, fuente: bccr.fuente };
     const t = tasas.filter(t => idDe(t.currency_id) === monedaId && (!t.company_id || idDe(t.company_id) === ciaId))
       .sort((a, b) => String(b.name).localeCompare(String(a.name)) || (b.company_id ? 1 : 0) - (a.company_id ? 1 : 0))[0] || null;
     return t ? { ...t, fuente: "Odoo" } : null;
   };
-  log(tasaFija ? `Tipo de cambio USD del mes: ${tasaFija} (BCCR venta, CAMBIARIO_TASAS)` : "Sin CAMBIARIO_TASAS para este mes: se usa el tipo de Odoo");
+  log(tasaFija ? `Tipo de cambio USD del mes: ${tasaFija} (${bccr.fuente})` : "Sin tipo del BCCR para este mes (ni CAMBIARIO_TASAS ni Hacienda): se usa el tipo de Odoo");
 
   // Cuentas con moneda propia (bancos en dólares) y cuentas de clientes y proveedores.
   const conMoneda = await odoo.leerTodo("account.account", [["currency_id", "!=", false]], ["name", "currency_id", "account_type"]);
@@ -115,14 +120,14 @@ export async function ejecutar({ odoo, cfg, log }) {
       diarioId: idDe(diario) || null, diario: nombreDe(diario) || null,
       referencia: `Diferencial cambiario no realizado al ${fecha}`,
       motivo: `Revaluación de ${lineas.length - (ganancia ? 1 : 0) - (perdida ? 1 : 0)} saldos en moneda extranjera (${Object.entries(porMoneda).map(([m, v]) => `${m} a ${v.tipoCambio}`).join(", ")}): ganancia ₡${colones(ganancia)}, pérdida ₡${colones(perdida)}. Se revierte el ${reversa}.`,
-      aviso: tasaFija ? `Tipo de cambio USD ${tasaFija}: venta del BCCR del último día del mes (CAMBIARIO_TASAS).` : `El tipo de cambio es el que tiene Odoo a fin de mes; la firma usa el de VENTA del BCCR del último día: fíjelo en CAMBIARIO_TASAS (${mes}=…) y vuelva a correr.`, lineas });
+      aviso: tasaFija ? (bccr.aproximado ? `Tipo de cambio USD ${tasaFija}: venta del BCCR del ${bccr.fecha}, el último día guardado del mes (no se consiguió el del ${fecha}). Si el del ${fecha} fue otro, fíjelo en CAMBIARIO_TASAS (${mes}=…) y vuelva a correr.` : `Tipo de cambio USD ${tasaFija}: venta del BCCR del último día del mes (${bccr.fuente}).`) : `El tipo de cambio es el que tiene Odoo a fin de mes; la firma usa el de VENTA del BCCR del último día: no se pudo leer de Hacienda; fíjelo en CAMBIARIO_TASAS (${mes}=…) y vuelva a correr.`, lineas });
   }
   resultado.sort((a, b) => Math.abs(b.neto) - Math.abs(a.neto));
 
   const totales = {
     companias: resultado.length, conAjuste: asientosSugeridos.length, ganancia: r2(resultado.reduce((t, r) => t + r.ganancia, 0)), perdida: r2(resultado.reduce((t, r) => t + r.perdida, 0)),
     sinConfiguracion: resultado.filter(r => r.sinConfiguracion && r.ajustes).length, sinTasa: resultado.filter(r => r.sinTasa).length, cuentasSinMoneda: sinMoneda.length,
-    asientosSugeridos: asientosSugeridos.length
+    asientosSugeridos: asientosSugeridos.length, tipoCambioUSD: tasaFija, tipoCambioFuente: bccr ? bccr.fuente : "Odoo", tipoCambioAproximado: Boolean(bccr && bccr.aproximado)
   };
   const alertas = [];
   if (asientosSugeridos.length) alertas.push({ nivel: "info",
@@ -131,6 +136,8 @@ export async function ejecutar({ odoo, cfg, log }) {
   const sc = resultado.filter(r => r.sinConfiguracion && r.ajustes);
   if (sc.length) alertas.push({ nivel: "alto", texto: `${sc.length} compañías con saldos en dólares sin cuentas o diario de diferencial cambiario configurados: el asiento queda con la contrapartida por definir.`,
     detalle: sc.slice(0, 8).map(r => r.compania) });
+  if (!tasaFija) alertas.push({ nivel: "alto", texto: `Sin tipo de VENTA del BCCR para el ${fecha}: los asientos usan el tipo de Odoo. Fíjelo en CAMBIARIO_TASAS (${mes}=…) o revise que la Oficina llegue a api.hacienda.go.cr.`, detalle: [] });
+  else if (bccr.aproximado) alertas.push({ nivel: "info", texto: `El tipo de cambio del ${fecha} no se consiguió: se usó el del ${bccr.fecha} (${tasaFija}). Confírmelo o fíjelo en CAMBIARIO_TASAS.`, detalle: [] });
   if (totales.sinTasa) alertas.push({ nivel: "alto", texto: `${totales.sinTasa} compañías sin tipo de cambio en Odoo para ${fecha}: revisar la carga de tasas.`, detalle: resultado.filter(r => r.sinTasa).slice(0, 8).map(r => r.compania) });
   if (sinMoneda.length) alertas.push({ nivel: "info", texto: `${sinMoneda.length} cuentas con saldos en moneda extranjera pero sin moneda propia configurada: no se revalúan. Si son de dólares (préstamos, anticipos, tarjetas), configure su moneda.`,
     detalle: sinMoneda.slice(0, 8).map(s => `${s.compania} — ${s.cuenta}: ${s.moneda} ${colones(s.enMoneda)}`) });

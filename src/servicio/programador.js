@@ -10,6 +10,8 @@
 // fallo queda en la base y la Oficina lo muestra arriba (salud.js); nadie tiene que mirar Corridas.
 const REINTENTOS = 3;                 // intentos por día, contando el primero
 const ESPERAS_MIN = [10, 30];         // minutos de espera antes del 2.º y del 3.er intento
+import { capturarTipoCambio, API_POR_DEFECTO } from "../lib/tipoCambio.js";
+
 export class Programador {
   constructor({ corridas, db, cfg, log = () => {}, reloj = () => new Date() }) {
     this.corridas = corridas; this.db = db; this.cfg = cfg; this.log = log; this.reloj = reloj;
@@ -71,6 +73,8 @@ export class Programador {
     const hhmm = `${String(ahora.getHours()).padStart(2, "0")}:${String(ahora.getMinutes()).padStart(2, "0")}`;
     const disparos = [];
     if (p.diaria && hhmm >= p.diaria.padStart(5, "0") && this.#tocaIntentar("recepcion", ahora) && !this.corridas.enCurso) {
+      // El tipo de cambio del día (Hacienda/BCCR) se guarda cada día: así el del último día del mes está cuando Cambiario lo pide.
+      if (this.corridas.raiz) await capturarTipoCambio({ raiz: this.corridas.raiz, api: this.cfg.TIPO_CAMBIO_API || (this.cfg.ODOO_SIMULADO ? null : API_POR_DEFECTO), log: this.log }).catch(() => null);
       disparos.push("recepcion");
       this.log("programador: corrida diaria de Recepción");
       let ok = false;

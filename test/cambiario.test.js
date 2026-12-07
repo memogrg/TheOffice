@@ -94,3 +94,52 @@ test("Cambiario: el asiento se crea con su reversión el día 1 y el del mes sig
   assert.equal(lineasDe(rev.id).find(l => l.account_id[0] === 90).debit, 65000, "la reversión invierte débito y crédito");
   assert.equal(db.asiento(febUno.id).resultado.reversion.ok, true);
 });
+
+test("Tipo de cambio del BCCR por Hacienda: se guarda día a día, el fin de mes manda, CAMBIARIO_TASAS lo sobreescribe y sin red se usa el último guardado del mes", async () => {
+  const { createServer } = await import("node:http");
+  const { mkdtempSync, readFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const raiz = mkdtempSync(join(tmpdir(), "tc-"));
+  // Una Hacienda de mentira: el tipo del día y un histórico que solo conoce el 28 de febrero
+  let hoy = { fecha: "2026-02-27", venta: 512.5, compra: 505.1 }, historicoCaido = false;
+  const srv = createServer((req, res) => {
+    res.setHeader("content-type", "application/json");
+    if (req.url.startsWith("/tc/dolar/historico")) {
+      if (historicoCaido) { res.statusCode = 503; return res.end("{}"); }
+      const d = new URL(req.url, "http://x").searchParams.get("d");
+      return res.end(JSON.stringify(d === "28/02/2026" ? [{ fecha: "28/02/2026", venta: 515, compra: 508 }] : []));
+    }
+    res.end(JSON.stringify({ dolar: { venta: { fecha: hoy.fecha, valor: hoy.venta }, compra: { fecha: hoy.fecha, valor: hoy.compra } } }));
+  });
+  await new Promise(ok => srv.listen(0, "127.0.0.1", ok));
+  const api = `http://127.0.0.1:${srv.address().port}/tc`;
+  try {
+    // 1) corre el 27: guarda el 27, y el fin de mes (28) lo saca del histórico
+    const r1 = await cambiario.ejecutar({ odoo: new OdooSimulado(instancia()), cfg: { CAMBIARIO_MES: "2026-02", TIPO_CAMBIO_API: api }, log: silencio, raiz });
+    assert.equal(r1.totales.tipoCambioUSD, 515); assert.match(r1.totales.tipoCambioFuente, /histórico/); assert.equal(r1.totales.tipoCambioAproximado, false);
+    assert.equal(r1.companias.find(c => c.companiaId === 1).monedas.USD.tipoCambio, 515);
+    const guardado = JSON.parse(readFileSync(join(raiz, "data", "tipos-cambio.json"), "utf8"));
+    assert.deepEqual(Object.keys(guardado).sort(), ["2026-02-27", "2026-02-28"]);
+    // 2) la segunda vez ni pregunta: ya está guardado
+    historicoCaido = true;
+    const r2 = await cambiario.ejecutar({ odoo: new OdooSimulado(instancia()), cfg: { CAMBIARIO_MES: "2026-02", TIPO_CAMBIO_API: api }, log: silencio, raiz });
+    assert.equal(r2.totales.tipoCambioUSD, 515); assert.match(r2.totales.tipoCambioFuente, /guardado/);
+    // 3) CAMBIARIO_TASAS manda sobre lo guardado
+    const r3 = await cambiario.ejecutar({ odoo: new OdooSimulado(instancia()), cfg: { CAMBIARIO_MES: "2026-02", TIPO_CAMBIO_API: api, CAMBIARIO_TASAS: "2026-02=520" }, log: silencio, raiz });
+    assert.equal(r3.totales.tipoCambioUSD, 520); assert.match(r3.totales.tipoCambioFuente, /CAMBIARIO_TASAS/);
+    // 4) enero: no hay nada guardado ni histórico → Odoo, con alerta
+    const r4 = await cambiario.ejecutar({ odoo: new OdooSimulado(instancia()), cfg: { CAMBIARIO_MES: "2026-01", TIPO_CAMBIO_API: api }, log: silencio, raiz });
+    assert.equal(r4.totales.tipoCambioUSD, null); assert.equal(r4.totales.tipoCambioFuente, "Odoo");
+    assert.ok(r4.alertas.some(a => /Sin tipo de VENTA del BCCR/.test(a.texto)));
+    // 5) marzo con solo el 30 guardado (hoy) y sin histórico: usa el 30 como aproximado del 31 y lo dice
+    hoy = { fecha: "2026-03-30", venta: 530, compra: 522 };
+    const r5 = await cambiario.ejecutar({ odoo: new OdooSimulado(instancia()), cfg: { CAMBIARIO_MES: "2026-03", TIPO_CAMBIO_API: api }, log: silencio, raiz });
+    assert.equal(r5.totales.tipoCambioUSD, 530); assert.equal(r5.totales.tipoCambioAproximado, true);
+    assert.ok(r5.alertas.some(a => /se usó el del 2026-03-30/.test(a.texto)));
+    assert.match(r5.asientosSugeridos[0].aviso, /último día guardado/);
+    // 6) con Odoo simulado y sin TIPO_CAMBIO_API no se sale a internet
+    const r6 = await cambiario.ejecutar({ odoo: new OdooSimulado(instancia()), cfg: { CAMBIARIO_MES: "2026-02", ODOO_SIMULADO: "x" }, log: silencio, raiz: mkdtempSync(join(tmpdir(), "tc2-")) });
+    assert.equal(r6.totales.tipoCambioFuente, "Odoo");
+  } finally { srv.close(); }
+});
