@@ -24,7 +24,7 @@ export async function ejecutar({ odoo, cfg, log }) {
   await odoo.conectar();
   const ventana = Number(cfg.RECURRENTES_VENTANA || 6), minimo = Number(cfg.RECURRENTES_MINIMO || Math.max(2, ventana - 1));
   const umbral = Number(cfg.RECURRENTES_DESVIO || 50) / 100;
-  const campos = ["company_id", "partner_id", "invoice_date", "amount_total", "state", "currency_id"];
+  const campos = ["company_id", "partner_id", "invoice_date", "amount_total", "amount_total_signed", "state", "currency_id"];
   const dominio = [["move_type", "=", "in_invoice"], ["state", "in", ["draft", "posted"]], ["invoice_date", "!=", false]];
   let facturas;
   try { facturas = await odoo.leerTodo("account.move", dominio, [...campos, "economic_activity_purchase_id"]); }
@@ -49,7 +49,10 @@ export async function ejecutar({ odoo, cfg, log }) {
     const g = grupos.get(k) || { companiaId: f.company_id[0], compania: f.company_id[1], proveedorId: f.partner_id[0], proveedor: f.partner_id[1],
       actividad: null, porMes: new Map() };
     if (Array.isArray(f.economic_activity_purchase_id)) g.actividad = f.economic_activity_purchase_id[1];
-    g.porMes.set(m, (g.porMes.get(m) || 0) + (Number(f.amount_total) || 0));
+    // En colones siempre (amount_total_signed): un proveedor que factura en dólares un mes y en colones otro no
+    // se compara en monedas distintas. Sin el campo (simulado viejo), el total del documento.
+    const monto = f.amount_total_signed != null && f.amount_total_signed !== false ? Math.abs(Number(f.amount_total_signed) || 0) : (Number(f.amount_total) || 0);
+    g.porMes.set(m, (g.porMes.get(m) || 0) + monto);
     grupos.set(k, g);
   }
 
@@ -110,10 +113,10 @@ export async function ejecutar({ odoo, cfg, log }) {
   const alertas = [];
   if (faltantes.length) alertas.push({ nivel: "alto",
     texto: `${faltantes.length} servicios recurrentes sin factura en ${mes} (${ciasAfectadas.size} compañías). Hay que reclamarlas al proveedor o confirmar que se dieron de baja.`,
-    detalle: faltantes.slice(0, 10).map(f => `${f.compania} — ${f.proveedor}${f.servicioPublico ? " (servicio público)" : ""}: ~${Math.round(f.montoTipico).toLocaleString("es-CR")} por mes, última en ${f.ultimoMes}`) });
+    detalle: faltantes.slice(0, 10).map(f => `${f.compania} — ${f.proveedor}${f.servicioPublico ? " (servicio público)" : ""}: ~₡${Math.round(f.montoTipico).toLocaleString("es-CR")} por mes, última en ${f.ultimoMes}`) });
   if (desvios.length) alertas.push({ nivel: "alto",
     texto: `${desvios.length} servicios recurrentes con un monto fuera de lo normal en ${mes}.`,
-    detalle: desvios.slice(0, 10).map(d => `${d.compania} — ${d.proveedor}: ${Math.round(d.monto).toLocaleString("es-CR")} contra ~${Math.round(d.montoTipico).toLocaleString("es-CR")} (${d.desvioPct > 0 ? "+" : ""}${d.desvioPct} %)`) });
+    detalle: desvios.slice(0, 10).map(d => `${d.compania} — ${d.proveedor}: ₡${Math.round(d.monto).toLocaleString("es-CR")} contra ~₡${Math.round(d.montoTipico).toLocaleString("es-CR")} (${d.desvioPct > 0 ? "+" : ""}${d.desvioPct} %)`) });
   if (duplicados.length) alertas.push({ nivel: "alto",
     texto: `${duplicados.length} servicios recurrentes con el gasto de ${mes} registrado dos veces: una con la factura y otra con el pago o un asiento manual (₡${Math.round(duplicados.reduce((t, d) => t + d.duplicado, 0)).toLocaleString("es-CR")} de más en gasto).`,
     detalle: duplicados.slice(0, 10).map(d => `${d.compania} — ${d.proveedor}${d.servicioPublico ? " (servicio público)" : ""}: ${Math.round(d.enFacturas).toLocaleString("es-CR")} en ${d.facturas.join(", ")} y ${Math.round(d.enAsientos).toLocaleString("es-CR")} en ${d.asientos.join(", ")}`) });
