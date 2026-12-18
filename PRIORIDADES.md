@@ -4,18 +4,17 @@
 > Objetivo: dejarlo listo lo antes posible. Este archivo lo leen Claude Code y Duet para saber dónde estamos.
 > Los entregables están en orden; los marcados *(propuesta)* esperan confirmación de Memo.
 
-## Estado (16-dic-2026)
+## Estado (18-dic-2026)
 
-- `main` al 16-dic (`4ec7d76`): PR #6–#13 integrados (errores 27–36 y 38, ficha IVA, plugin 0.6.1, decimales de la ficha).
-  **152 pruebas en verde.**
-- Bitácoras de Victor integradas a `main` en `logs/` (PR #2, 14-dic). Victor sigue anotando en la rama `log`
-  con la numeración de siempre; lo nuevo se integra con un PR por tanda.
-- Revisión de Victor (15-dic) y propuestas aprobadas por Memo (16-dic). Abiertos, cada uno con su prueba y desde `main`:
-  - PR #14 `fix/error-30-importaciones-dua`: IVA de importaciones (agencia aduanal o DUA) como crédito candidato, autorrepercusión aparte.
-  - PR #15 `fix/error-31-relacionadas-ficha`: relacionadas y exclusiones «por decisión del cliente» desde la ficha; rojo solo si cambia el resultado o es grande.
-  - PR #16 `fix/factor-credito-tope-100`: con derecho pleno el factor es 100 (las 4 compañías en 100,01 se recalculan al volver a correr Hacienda).
-  - PR #17 `fix/cierre-proporcion-credito`: el cierre de mes aplica el factor de crédito al IVA del mes.
-  - #14 y #15 tocan las mismas funciones: el que se integre de segundo necesita resolver el choque.
+- `main` al 18-dic (`2b93627`): integradas las correcciones de la revisión de Victor del 15-dic. **157 pruebas en verde.**
+  - PR #14 (Error 30): IVA de importaciones (agencia aduanal o DUA) como crédito candidato, autorrepercusión aparte.
+  - PR #19 y #20 (David): arrastre de DUA y «otros cargos» de la agencia como IVA del DUA, vía ficha.
+  - PR #15 (Error 31): relacionadas y exclusiones «por decisión del cliente» desde la ficha; rojo solo si cambia el resultado o es
+    grande. Un documento excluido por el cliente tampoco entra como crédito de importación.
+  - PR #16: con derecho pleno el factor es 100.
+  - PR #17: el cierre de mes aplica el factor de crédito al IVA del mes.
+- Pendiente de una persona: volver a correr Hacienda en las 4 compañías que mostraban factor 100,01, para recalcular sus declaraciones.
+- Bitácoras de Victor: siguen en la rama `log`; lo nuevo se integra con un PR por tanda.
 - Ninguna compañía tiene ficha de IVA guardada todavía; Victor carga el factor de la compañía piloto.
 - Bloqueado: escritura en Odoo (hasta que TecnoDEM confirme el ambiente de pruebas) y envío real de correo (SMTP).
 
@@ -25,8 +24,8 @@ Orden propuesto por Victor el 13-dic: primero lo que puede llevar a declarar un 
 
 1. **Juez — regla de cero ventas** (Error 28). *En `main` (PR #6).*
 2. **Alerta de compras inusuales o de partes relacionadas** (Error 31) antes de tomarlas como crédito.
-   *En revisión: una factura ≥ 50 % de las compras del mes (y ≥ ₡1 M) o cualquier compra a una compañía del grupo → rojo con documento, proveedor y motivo.*
-3. **Compras que no son comprobante electrónico** (Error 30). *En revisión: las compras sin clave (`e_key`) se apartan del 150
+   *En `main` (PR #9 y #15): una factura ≥ 50 % de las compras del mes (y ≥ ₡1 M) → rojo; una relacionada de la ficha → amarillo, o rojo si cambia el resultado.*
+3. **Compras que no son comprobante electrónico** (Error 30). *En `main` (PR #8 y #14): las compras sin clave (`e_key`) se apartan del 150
    (sin crédito), el juez las anota en amarillo con ejemplos y siguen yendo al 270.*
 4. **Ventas por asiento resumen** (Error 27, pedido de Victor). *En revisión: sin facturas de venta, los asientos con ingreso
    e «IVA por pagar» entran al 150 con la tarifa deducida (IVA ÷ base); sin tarifa única quedan fuera y en rojo con el reparto
@@ -51,10 +50,8 @@ Agregados por Victor el 13-dic (sin orden asignado todavía):
   reportó (15-dic). Además, la «Base imponible (calc)» de ese resumen es IVA ÷ tarifa, no la suma de las bases. La Oficina no usa ese
   reporte (arma desde los apuntes), así que no hay cambio de código.
 - **Redondeo de bases con ,50** (Error 37): *espera la regla.* La contadora va a describir cómo digita esas bases en el portal; esa práctica será la regla del comparador.
-- **Agente Cierre** (pendiente del log del 8-dic): *en revisión (PR #17).*
-- **Arrastre de DUA** (revisión de Victor, 15-dic): crédito de importaciones en el mes del documento de la agencia y lista mensual
-  de DUA pendientes. Funcionalidad grande: se propone aparte.
-- **«Otros cargos» de la agencia aduanal como base al 13 % vía ficha**: caso de una compañía, pendiente para después del PR #14.
+- **Agente Cierre** (pendiente del log del 8-dic): *en `main` (PR #17).*
+- **Arrastre de DUA** y **«otros cargos» de la agencia aduanal** (revisión de Victor, 15-dic): *en `main` (PR #19 y #20, David).*
 
 ## Definición de terminado *(propuesta)*
 
@@ -89,3 +86,6 @@ Cada sesión agrega una línea al cerrar: fecha · qué quedó hecho · PR · qu
   relacionadas en la ficha), #16 (factor en 100,01) y #17 (Cierre con proporción), cada uno con su prueba. Error 37: TecnoDEM avisado;
   el ,50 espera la regla de la contadora. Sigue: integrar con el sí de Memo (#14 y #15 chocan), volver a correr Hacienda en las 4
   compañías con 100,01, arrastre de DUA. Bloqueos: los mismos.
+- 18-dic-2026 (Atlas) · Integrados a `main` el arrastre de DUA de David (PR #19 y #20) y el Error 31 (PR #15), con el choque entre ambos
+  resuelto en la rama del #15 (157 pruebas). Sigue: volver a correr Hacienda en las 4 compañías con 100,01; regla del ,50 cuando la
+  contadora la describa; asiento de liquidación del IVA con la parte no acreditable a gasto. Bloqueos: los mismos.
